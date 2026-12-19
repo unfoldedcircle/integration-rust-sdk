@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ae6bed43.js";
+            window.path_to_searchindex_js = "searchindex-8ef13ca3.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -573,6 +573,11 @@ while let Some(change) = changes.next().await {
 such as the address or the credentials.</p>
 <p><code>next()</code> returns removed devices first, then changed and added ones in the order of the list. A reader that is late
 gets fewer changes, never wrong ones: a device that was added and removed meanwhile doesn’t appear.</p>
+<p><strong>The end of a setup waits for the reader.</strong> A follower has applied the list once it calls <code>next()</code> again and there is
+no change. The standard setup flow ends a setup that changed the list only then, so a Remote that asks for the entities
+when the setup ends finds those of a new device. So handle a change in the loop, as above, before asking for the next
+one; work that can come later, such as connecting, may run on another task. A follower that is not read delays the end
+of each setup by 5 seconds: drop it. <code>DeviceStore::settled()</code> is the same wait, for a setup of the driver’s own.</p>
 <h3 id="reading-and-changing-the-list"><a class="header" href="#reading-and-changing-the-list">Reading and changing the list</a></h3>
 <div class="table-wrapper">
 <table>
@@ -585,6 +590,7 @@ gets fewer changes, never wrong ones: a device that was added and removed meanwh
 <tr><td><code>update(id, change)</code></td><td>changes the stored device in place, such as an address the driver learned</td></tr>
 <tr><td><code>add_or_update(device)</code>, <code>remove(id)</code>, <code>clear()</code>, <code>replace(devices)</code></td><td>change the list</td></tr>
 <tr><td><code>changes()</code></td><td>follows the list</td></tr>
+<tr><td><code>settled()</code></td><td>waits until each follower has applied the list</td></tr>
 </tbody>
 </table>
 </div>
