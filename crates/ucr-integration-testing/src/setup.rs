@@ -1,19 +1,19 @@
-//! A setup run by the simulator: start it, answer its pages, wait for its result.
+//! A setup run by the test client: start it, answer its pages, wait for its result.
 
 use serde_json::{Value, json};
 
-use crate::{RemoteSimulator, SimulatorError};
+use crate::{TestRemote, TestRemoteError};
 
-impl RemoteSimulator {
+impl TestRemote {
     /// Starts the setup of the driver, as the Remote does after its intro page, and returns
     /// the session to answer the pages. `intro` are the values of that intro page,
     /// such as `json!({ "token": "abc" })`, or `json!({})`.
     ///
     /// ```no_run
     /// use serde_json::json;
-    /// use ucr_integration_testing::{RemoteSimulator, SetupResult};
+    /// use ucr_integration_testing::{TestRemote, SetupResult};
     ///
-    /// # async fn example(remote: &mut RemoteSimulator) -> Result<(), ucr_integration_testing::SimulatorError> {
+    /// # async fn example(remote: &mut TestRemote) -> Result<(), ucr_integration_testing::TestRemoteError> {
     /// // The advanced setup of the standard flow, with the address of the device.
     /// let mut setup = remote.start_setup(false, json!({ "uc.expert": "true" })).await?;
     /// setup.expect_page("Advanced setup").await?;
@@ -30,24 +30,24 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Unexpected`] if the driver refuses the setup or does not report that
+    /// [`TestRemoteError::Unexpected`] if the driver refuses the setup or does not report that
     /// it started, and the errors of [`request`](Self::request).
     pub async fn start_setup(
         &mut self,
         reconfigure: bool,
         intro: Value,
-    ) -> Result<SetupSession<'_>, SimulatorError> {
+    ) -> Result<SetupSession<'_>, TestRemoteError> {
         let data = json!({ "reconfigure": reconfigure, "setup_data": intro });
         let response = self.request("setup_driver", Some(data)).await?;
         if response["code"] != 200 {
-            return Err(SimulatorError::Unexpected(format!(
+            return Err(TestRemoteError::Unexpected(format!(
                 "the driver refused the setup: {response}"
             )));
         }
         let mut session = SetupSession { remote: self };
         let started = session.event().await?;
         if started["state"] != "SETUP" {
-            return Err(SimulatorError::Unexpected(format!(
+            return Err(TestRemoteError::Unexpected(format!(
                 "the setup did not start: {started}"
             )));
         }
@@ -55,7 +55,7 @@ impl RemoteSimulator {
     }
 }
 
-/// A running setup of the driver, started with [`RemoteSimulator::start_setup`].
+/// A running setup of the driver, started with [`TestRemote::start_setup`].
 ///
 /// [`next`](Self::next) returns the next page or the result; progress reports of the driver
 /// are passed over. [`expect_page`](Self::expect_page) and
@@ -63,12 +63,12 @@ impl RemoteSimulator {
 /// not sent to the Remote, so a page is known by its English title.
 #[derive(Debug)]
 pub struct SetupSession<'a> {
-    remote: &'a mut RemoteSimulator,
+    remote: &'a mut TestRemote,
 }
 
 impl SetupSession<'_> {
     /// The next `driver_setup_change` event.
-    async fn event(&mut self) -> Result<Value, SimulatorError> {
+    async fn event(&mut self) -> Result<Value, TestRemoteError> {
         let event = self.remote.expect_event("driver_setup_change").await?;
         Ok(event["msg_data"].clone())
     }
@@ -77,9 +77,9 @@ impl SetupSession<'_> {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Timeout`] if neither arrives in time, and the other errors of
-    /// [`RemoteSimulator::expect_event`].
-    pub async fn next(&mut self) -> Result<SetupStep, SimulatorError> {
+    /// [`TestRemoteError::Timeout`] if neither arrives in time, and the other errors of
+    /// [`TestRemote::expect_event`].
+    pub async fn next(&mut self) -> Result<SetupStep, TestRemoteError> {
         loop {
             let event = self.event().await?;
             if event["event_type"] == "STOP" {
@@ -99,17 +99,17 @@ impl SetupSession<'_> {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Unexpected`] if the setup ended or another page came, and the errors
+    /// [`TestRemoteError::Unexpected`] if the setup ended or another page came, and the errors
     /// of [`next`](Self::next).
-    pub async fn expect_page(&mut self, title: &str) -> Result<SetupPage, SimulatorError> {
+    pub async fn expect_page(&mut self, title: &str) -> Result<SetupPage, TestRemoteError> {
         match self.next().await? {
             SetupStep::Page(page) if page.title() == title => Ok(page),
-            SetupStep::Page(page) => Err(SimulatorError::Unexpected(format!(
+            SetupStep::Page(page) => Err(TestRemoteError::Unexpected(format!(
                 "the page `{}` instead of `{title}`: {}",
                 page.title(),
                 page.0
             ))),
-            SetupStep::Done(result) => Err(SimulatorError::Unexpected(format!(
+            SetupStep::Done(result) => Err(TestRemoteError::Unexpected(format!(
                 "the setup ended with {result:?} instead of the page `{title}`"
             ))),
         }
@@ -119,12 +119,12 @@ impl SetupSession<'_> {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Unexpected`] if a page came instead, and the errors of
+    /// [`TestRemoteError::Unexpected`] if a page came instead, and the errors of
     /// [`next`](Self::next).
-    pub async fn expect_result(&mut self) -> Result<SetupResult, SimulatorError> {
+    pub async fn expect_result(&mut self) -> Result<SetupResult, TestRemoteError> {
         match self.next().await? {
             SetupStep::Done(result) => Ok(result),
-            SetupStep::Page(page) => Err(SimulatorError::Unexpected(format!(
+            SetupStep::Page(page) => Err(TestRemoteError::Unexpected(format!(
                 "the page `{}` instead of the result: {}",
                 page.title(),
                 page.0
@@ -137,9 +137,9 @@ impl SetupSession<'_> {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Unexpected`] if the driver refuses the answer, and the errors of
-    /// [`RemoteSimulator::request`].
-    pub async fn answer(&mut self, values: Value) -> Result<(), SimulatorError> {
+    /// [`TestRemoteError::Unexpected`] if the driver refuses the answer, and the errors of
+    /// [`TestRemote::request`].
+    pub async fn answer(&mut self, values: Value) -> Result<(), TestRemoteError> {
         self.user_data(json!({ "input_values": values })).await
     }
 
@@ -148,7 +148,7 @@ impl SetupSession<'_> {
     /// # Errors
     ///
     /// As [`answer`](Self::answer).
-    pub async fn confirm(&mut self) -> Result<(), SimulatorError> {
+    pub async fn confirm(&mut self) -> Result<(), TestRemoteError> {
         self.user_data(json!({ "confirm": true })).await
     }
 
@@ -157,7 +157,7 @@ impl SetupSession<'_> {
     /// # Errors
     ///
     /// As [`answer`](Self::answer).
-    pub async fn decline(&mut self) -> Result<(), SimulatorError> {
+    pub async fn decline(&mut self) -> Result<(), TestRemoteError> {
         self.user_data(json!({ "confirm": false })).await
     }
 
@@ -165,21 +165,21 @@ impl SetupSession<'_> {
     ///
     /// # Errors
     ///
-    /// The errors of [`RemoteSimulator::send_event`].
-    pub async fn abort(&mut self) -> Result<(), SimulatorError> {
+    /// The errors of [`TestRemote::send_event`].
+    pub async fn abort(&mut self) -> Result<(), TestRemoteError> {
         let data = json!({ "error": "NONE" });
         self.remote
             .send_event("abort_driver_setup", Some(data))
             .await
     }
 
-    async fn user_data(&mut self, data: Value) -> Result<(), SimulatorError> {
+    async fn user_data(&mut self, data: Value) -> Result<(), TestRemoteError> {
         let response = self
             .remote
             .request("set_driver_user_data", Some(data))
             .await?;
         if response["code"] != 200 {
-            return Err(SimulatorError::Unexpected(format!(
+            return Err(TestRemoteError::Unexpected(format!(
                 "the driver refused the answer: {response}"
             )));
         }

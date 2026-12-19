@@ -1,6 +1,6 @@
 //! The messages of a driver against the schemas of the Integration API.
 //!
-//! A driver that uses every part of the library talks to a simulated Remote, and each
+//! A driver that uses every part of the library talks to a test client in the Remote's place, and each
 //! message it sends is checked against the schema of that message in the AsyncAPI
 //! specification of the Integration API. At the end the test checks that every kind of
 //! message the library sends was seen.
@@ -37,7 +37,7 @@ use ucr_integration::{
     Developer, DeviceState, DriverMetadata, INTEGRATION_API_VERSION, Integration,
     IntegrationHandle, Text,
 };
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const TOKEN: &str = "s3cret-token";
 const SCHEMA_VARIABLE: &str = "UC_INTEGRATION_API_SCHEMA";
@@ -141,9 +141,9 @@ impl Contract {
     }
 }
 
-/// A simulated Remote whose every received message is checked.
+/// A test client whose every received message is checked.
 struct Checked {
-    remote: RemoteSimulator,
+    remote: TestRemote,
     contract: Contract,
 }
 
@@ -456,11 +456,11 @@ async fn every_message_of_a_driver_matches_the_integration_api() {
     let (light, dashboard, _player) = add_entities(&handle).await;
 
     // Authentication by message, and the requests of the driver.
-    let simulator = RemoteSimulator::builder(addr)
+    let client = TestRemote::builder(addr)
         .manual_authentication()
         .manual_answers();
     let mut remote = Checked {
-        remote: simulator.connect().await.unwrap(),
+        remote: client.connect().await.unwrap(),
         contract,
     };
     assert_eq!(remote.next().await["msg"], "auth_required");
@@ -566,7 +566,7 @@ async fn every_message_of_a_driver_matches_the_integration_api() {
     voice_command(&mut remote, 9, &[0], "error").await;
 
     // A setup with every kind of page, and one that fails. Entity events need the entity
-    // types of the Remote, which this simulator has not told: a second one has.
+    // types of the Remote, which this test client has not told: a second one has.
     let setup = json!({ "setup_data": { "address": "10.0.0.5" }, "reconfigure": false });
     assert_eq!(
         remote.request("setup_driver", Some(setup)).await["code"],
@@ -615,7 +615,7 @@ async fn every_message_of_a_driver_matches_the_integration_api() {
     remote.rest().await;
 
     let mut current = Checked {
-        remote: RemoteSimulator::builder(addr)
+        remote: TestRemote::builder(addr)
             .header_token(TOKEN)
             .connect()
             .await

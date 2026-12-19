@@ -329,7 +329,7 @@ assert_eq!(browse.paging, Paging::new(1, 10));
 assert_eq!(SearchRequest::new("blue").query, "blue");
 ```
 
-To test what a Remote gets, run the driver against `RemoteSimulator`, as [Testing a driver](testing.md) shows.
+To test what a Remote gets, run the driver against `TestRemote`, as [Testing a driver](testing.md) shows.
 `browse_media` and `search_media` are requests; the answers are `media_browse` and `media_search`. From
 [`tests/media.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/media.rs),
 where `browse` is a helper of the test that adds the entity id to the data:

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use ucr_integration::Error;
 use ucr_integration::entity::{VoiceAssistant, VoiceAssistantFeature, VoiceAssistantState};
 use ucr_integration::voice::{AudioConfig, SampleFormat, VoiceError, VoiceErrorKind, VoiceSession};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(100);
 
@@ -137,7 +137,7 @@ fn voice_start(params: Value) -> Option<Value> {
 }
 
 /// Starts a session with the id 8 and waits until the driver is ready for the audio.
-async fn start(remote: &mut RemoteSimulator) {
+async fn start(remote: &mut TestRemote) {
     let command = voice_start(json!({ "session_id": 8 }));
     let response = remote.request("entity_command", command).await.unwrap();
     assert_eq!(response["code"], 200);
@@ -145,7 +145,7 @@ async fn start(remote: &mut RemoteSimulator) {
 }
 
 /// The data of the next `assistant_event`.
-async fn assistant_event(remote: &mut RemoteSimulator) -> Value {
+async fn assistant_event(remote: &mut TestRemote) -> Value {
     let event = remote.expect_event("assistant_event").await.unwrap();
     assert_eq!(event["cat"], "ENTITY");
     assert_eq!(event["msg_data"]["entity_id"], "voice.assistant");
@@ -155,7 +155,7 @@ async fn assistant_event(remote: &mut RemoteSimulator) -> Value {
 #[tokio::test]
 async fn a_voice_command_from_the_first_word_to_the_answer() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     // The entity is offered with what the driver said about it.
     let response = remote
@@ -227,7 +227,7 @@ async fn a_voice_command_from_the_first_word_to_the_answer() {
 #[tokio::test]
 async fn invalid_voice_commands_are_rejected() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let response = remote
         .request("entity_command", voice_start(json!({})))
@@ -244,7 +244,7 @@ async fn invalid_voice_commands_are_rejected() {
 
     // Another Remote while a session is running.
     start(&mut remote).await;
-    let mut other = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut other = TestRemote::connect(driver.addr).await.unwrap();
     let another = voice_start(json!({ "session_id": 9 }));
     let response = other.request("entity_command", another).await.unwrap();
     assert_eq!(response["code"], 503);
@@ -257,7 +257,7 @@ async fn invalid_voice_commands_are_rejected() {
 #[tokio::test]
 async fn a_new_session_of_the_same_remote_replaces_the_running_one() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote).await;
 
     let another = voice_start(json!({ "session_id": 9 }));
@@ -283,7 +283,7 @@ async fn a_new_session_of_the_same_remote_replaces_the_running_one() {
 #[tokio::test]
 async fn audio_of_another_format_ends_the_session() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote).await;
 
     // `voice_start` named no format, so 16000 Hz applies.
@@ -302,7 +302,7 @@ async fn audio_of_another_format_ends_the_session() {
 #[tokio::test]
 async fn failures_of_the_handler_are_reported() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     // An error, and a panic.
     for (first_byte, code) in [(1, "SERVICE_UNAVAILABLE"), (2, "UNEXPECTED_ERROR")] {
@@ -326,7 +326,7 @@ async fn failures_of_the_handler_are_reported() {
 #[tokio::test]
 async fn a_handler_that_hangs_is_ended_by_the_session_timeout() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let command = voice_start(json!({ "session_id": 8, "timeout": 1 }));
     let response = remote.request("entity_command", command).await.unwrap();
@@ -344,7 +344,7 @@ async fn a_handler_that_hangs_is_ended_by_the_session_timeout() {
 #[tokio::test]
 async fn audio_that_is_not_read_ends_the_session() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote).await;
 
     // The handler takes the first chunk and then stops reading: 64 more can wait.
@@ -364,7 +364,7 @@ async fn audio_that_is_not_read_ends_the_session() {
 #[tokio::test]
 async fn a_session_ends_with_its_remote() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote).await;
     remote.voice_data(8, &[7]).await.unwrap();
     seen.wait_for("chunk [7]").await;
@@ -374,15 +374,15 @@ async fn a_session_ends_with_its_remote() {
     assert_eq!(VoiceError::aborted().kind(), VoiceErrorKind::Aborted);
 
     // The entity is free for another Remote.
-    let mut other = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut other = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut other).await;
 }
 
 #[tokio::test]
 async fn audio_belongs_to_the_remote_that_started_the_session() {
     let (driver, seen) = driver().await;
-    let mut speaker = RemoteSimulator::connect(driver.addr).await.unwrap();
-    let mut other = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut speaker = TestRemote::connect(driver.addr).await.unwrap();
+    let mut other = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut speaker).await;
 
     other.voice_data(8, &[5]).await.unwrap();

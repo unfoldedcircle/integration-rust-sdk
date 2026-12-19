@@ -12,7 +12,7 @@ use ucr_integration::entity::{
     CommandError, CommandHandler, EntityHandle, Raw, RawCommand, Switch, SwitchCommand, SwitchState,
 };
 use ucr_integration::{DeviceConnection, DeviceHandle, DeviceState, Error, Wanted};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(100);
 const SOON: Duration = Duration::from_secs(2);
@@ -27,7 +27,7 @@ async fn add_switch(device: &DeviceHandle, id: &str, state: SwitchState) -> Enti
     device.add_entity(entity, handler).await.unwrap()
 }
 
-async fn subscribe(remote: &mut RemoteSimulator, ids: &[&str]) {
+async fn subscribe(remote: &mut TestRemote, ids: &[&str]) {
     let ids = json!({ "entity_ids": ids });
     let response = remote.request("subscribe_events", Some(ids)).await.unwrap();
     assert_eq!(response["code"], 200);
@@ -35,7 +35,7 @@ async fn subscribe(remote: &mut RemoteSimulator, ids: &[&str]) {
 }
 
 /// The state of an entity in the next `entity_change` event.
-async fn next_state(remote: &mut RemoteSimulator) -> (String, Value) {
+async fn next_state(remote: &mut TestRemote) -> (String, Value) {
     let event = remote.expect_event("entity_change").await.unwrap();
     let data = &event["msg_data"];
     (
@@ -65,7 +65,7 @@ async fn devices_group_entities_and_are_removed_with_them() {
     );
     assert!(error.to_string().contains("bridge-1"));
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let response = remote
         .request("get_available_entities", None)
         .await
@@ -109,7 +109,7 @@ async fn entities_follow_the_connection_of_their_device() {
     let driver = Driver::start().await;
     let bridge = driver.handle.add_device("bridge-1").await.unwrap();
     let a = add_switch(&bridge, "a", SwitchState::On).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["a"]).await;
 
     bridge
@@ -151,8 +151,8 @@ async fn a_device_connection_does_not_change_the_device_state_of_the_driver() {
     let driver = Driver::start().await;
     let first = driver.handle.add_device("first").await.unwrap();
     let second = driver.handle.add_device("second").await.unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
-    let state = async |remote: &mut RemoteSimulator| {
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
+    let state = async |remote: &mut TestRemote| {
         remote.send_request("get_device_state", None).await.unwrap();
         let event = remote.expect_event("device_state").await.unwrap();
         event["msg_data"]["state"].as_str().unwrap().to_owned()
@@ -197,7 +197,7 @@ async fn a_device_is_wanted_while_a_remote_uses_it() {
     let mut wanted = used.wanted();
     assert!(!wanted.get());
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["a"]).await;
     expect_wanted(&mut wanted, true).await;
     assert!(!unused.wanted().get());
@@ -256,7 +256,7 @@ async fn commands_of_a_device_run_in_order_and_devices_run_independently() {
         let entity = Raw::entity("remote", id, id);
         device.add_entity(entity, recorder.clone()).await.unwrap();
     }
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     // Two entities of one device: the second command waits for the first.
     let waiting = remote
@@ -309,7 +309,7 @@ async fn a_failed_second_add_on_a_device_leaves_the_entity_working() {
         "{error}"
     );
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let response = remote
         .request("entity_command", command("a", "go"))
         .await
@@ -338,7 +338,7 @@ async fn a_handler_adds_entities_to_its_own_device() {
         .await
         .unwrap();
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let response = remote
         .request("entity_command", command("scanner", "rescan"))
         .await
@@ -367,7 +367,7 @@ async fn waiting_commands_do_not_reach_an_entity_added_again() {
         .add_entity(Raw::entity("remote", "a2", "a2"), old.clone())
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let busy = remote
         .send_request("entity_command", command("a1", "wait"))
@@ -406,7 +406,7 @@ async fn the_handle_of_a_removed_device_changes_nothing() {
     old.remove().await.unwrap();
     let bridge = driver.handle.add_device("bridge-1").await.unwrap();
     add_switch(&bridge, "a", SwitchState::On).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["a"]).await;
 
     let handler = ignore as fn(EntityHandle<Switch>, SwitchCommand) -> _;
@@ -436,7 +436,7 @@ async fn the_handle_of_a_removed_entity_changes_nothing() {
     let old = add_switch(&bridge, "a", SwitchState::On).await;
     old.remove().await.unwrap();
     let new = add_switch(&bridge, "a", SwitchState::Off).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["a"]).await;
 
     // Neither an update, a new definition nor a remove reaches the new entity.
@@ -472,14 +472,14 @@ async fn a_device_is_woken_each_time_a_remote_starts_to_use_it() {
         assert!(woken.is_err(), "an unexpected wake");
     };
 
-    let mut first = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut first = TestRemote::connect(driver.addr).await.unwrap();
     asleep(&mut wanted).await;
     subscribe(&mut first, &["a"]).await;
     woken(&mut wanted).await;
     asleep(&mut wanted).await;
 
     // A second Remote, while the device is wanted already.
-    let mut second = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut second = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut second, &["a"]).await;
     woken(&mut wanted).await;
 
@@ -515,7 +515,7 @@ async fn a_large_device_that_becomes_unreachable_keeps_the_remote_connected() {
     for id in &ids {
         add_switch(&bridge, id, SwitchState::On).await;
     }
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     subscribe(&mut remote, &ids).await;
 
