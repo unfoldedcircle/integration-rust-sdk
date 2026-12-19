@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::{Driver, TOKEN};
 use serde_json::json;
-use ucr_integration_testing::{RemoteSimulator, SimulatorError};
+use ucr_integration_testing::{TestRemote, TestRemoteError};
 
 async fn driver_with_token() -> Driver {
     Driver::start_with(|builder| builder.auth_token(TOKEN)).await
@@ -15,7 +15,7 @@ async fn driver_with_token() -> Driver {
 #[tokio::test]
 async fn without_a_token_the_first_message_is_authentication() {
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .manual_authentication()
         .connect()
         .await
@@ -32,7 +32,7 @@ async fn without_a_token_the_first_message_is_authentication() {
 #[tokio::test]
 async fn the_right_header_token_is_accepted() {
     let driver = driver_with_token().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .header_token(TOKEN)
         .manual_authentication()
         .connect()
@@ -49,17 +49,17 @@ async fn the_right_header_token_is_accepted() {
 #[tokio::test]
 async fn a_wrong_header_token_is_rejected_with_http_401() {
     let driver = driver_with_token().await;
-    let result = RemoteSimulator::builder(driver.addr)
+    let result = TestRemote::builder(driver.addr)
         .header_token("wrong")
         .connect()
         .await;
-    assert_eq!(result.err(), Some(SimulatorError::Rejected(401)));
+    assert_eq!(result.err(), Some(TestRemoteError::Rejected(401)));
 }
 
 #[tokio::test]
 async fn the_right_message_token_is_accepted() {
     let driver = driver_with_token().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .manual_authentication()
         .connect()
         .await
@@ -84,7 +84,7 @@ async fn the_right_message_token_is_accepted() {
 #[tokio::test]
 async fn a_wrong_message_token_ends_the_connection() {
     let driver = driver_with_token().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .manual_authentication()
         .connect()
         .await
@@ -102,7 +102,7 @@ async fn a_wrong_message_token_ends_the_connection() {
 #[tokio::test]
 async fn an_unauthenticated_remote_is_not_served() {
     let driver = driver_with_token().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .manual_authentication()
         .connect()
         .await
@@ -131,7 +131,7 @@ async fn a_remote_that_never_authenticates_is_disconnected() {
     // Connect in real time: with a paused clock the timeouts of the handshake could fire.
     tokio::time::resume();
     let driver = driver_with_token().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .manual_authentication()
         .connect()
         .await

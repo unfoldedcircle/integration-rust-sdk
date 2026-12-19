@@ -91,12 +91,12 @@ _Changes in the next release_
 - For the tests of a driver: the feature `testing` adds `setup::SetupScript`, a setup without a Remote whose pages are
   answered from a script and recorded (`ShownPage`). It gives the `SetupUi` for `pair` and `action`, the `Search` for
   `discover` (`search` for the normal path, `address_search` for the address page), and a `SetupContext` for an own
-  flow. `RemoteSimulator::start_setup` runs a whole setup through a
+  flow. `TestRemote::start_setup` runs a whole setup through a
   `SetupSession`: `next`, `expect_page`, `expect_result`, `answer`, `confirm`, `decline` and `abort`.
 - A cookbook as an mdbook (`docs/book`), published on GitHub Pages at
   <https://unfoldedcircle.github.io/integration-rust-sdk/>: a quick start, chapters on entities, devices and their
   connections, media players and voice assistants, the setup guide, the porting guide, testing a driver with a
-  `SetupScript` or `RemoteSimulator`, logging and debugging, and packaging and running a driver. The setup and porting guides moved from `docs/` into it.
+  `SetupScript` or `TestRemote`, logging and debugging, and packaging and running a driver. The setup and porting guides moved from `docs/` into it.
 - `SetupContext::wait_for` shows a confirmation page while the flow works and moves on by itself when the work is
   done. `Confirmation::error` shows a confirmation page again with an error. `Form::id` and `Confirmation::id` name a
   page in the log.
@@ -108,7 +108,7 @@ _Changes in the next release_
   how its questions are cancel safe, and when a late answer can still count for the next page.
 - A setup page, and the result of a setup, wait until 100 ms after the user's last answer for a Remote with core older
   than 0.88.2 and firmware older than 2.15.0, whose web configurator can miss a page that comes at once. The
-  simulator reports core `0.88.2` and firmware `2.15.0`, and `RemoteSimulatorBuilder::core_version` and `os_version`
+  simulator reports core `0.88.2` and firmware `2.15.0`, and `TestRemoteBuilder::core_version` and `os_version`
   set others.
 - A cargo-generate template for a new driver (`template/`), with `package.sh`, which builds the static aarch64 binary
   with cross and packs the archive that installs the driver on the Remote, and a GitHub workflow that attaches it to
@@ -129,7 +129,7 @@ _Changes in the next release_
 - A guide for porting a driver from the Python or Node.js library (`docs/porting.md`), and the example `long_command`
   for a command that takes longer than its deadline. The handler traits say how a panic is handled, `DeviceHandle`
   that `Connecting` is optional, and the simulator how to test a timeout with Tokio's paused clock.
-- `RemoteSimulator::expect` is public, to wait for any message a test describes, and `expect_response` waits for the
+- `TestRemote::expect` is public, to wait for any message a test describes, and `expect_response` waits for the
   response to a request sent with `send_request`.
 - `Entity<Sensor>::with_custom_label` sets the label of the value in a sensor widget.
 - `VoiceSession::aborted()` waits until the session is aborted, as `SetupContext::aborted()` does for a setup.
@@ -268,12 +268,15 @@ _Changes in the next release_
   set up.
 - A setup ends after a setup timeout, if one is set, with the error `TIMEOUT` at the Remote; the flow is ended as on
   an abort. `IntegrationBuilder::setup_timeout` or `UC_SETUP_TIMEOUT` (seconds, `0` for none) sets it.
-- `ucr-integration-testing`: `RemoteSimulator`, a simulated Remote for testing a driver without a device.
-  `RemoteSimulatorBuilder::api_version` sets the API version it reports.
+- `ucr-integration-testing`: `TestRemote`, a simulated Remote for testing a driver without a device.
+  `TestRemoteBuilder::api_version` sets the API version it reports.
   `voice_begin`, `voice_data` and `voice_end` send the binary frames of a voice command.
 
 ### Changed
 
+- `ucr-integration-testing`: `RemoteSimulator` is now `TestRemote`, `RemoteSimulatorBuilder` is `TestRemoteBuilder` and
+  `SimulatorError` is `TestRemoteError`. It is a scripted test client in the Remote's place, not the Core Simulator,
+  and does not reproduce the Remote's timing. The old names stay as deprecated aliases for a release (#182).
 - The note of the backup page of the standard setup flow (`setup.devices.backup.note`) says, in every language, that
   the text can contain credentials, such as passwords or pairing keys, and is to be kept private (#168).
 - The journal priorities of `logging::init` are one higher from info on: info is 5 (notice), debug and trace 6

@@ -415,13 +415,13 @@ task own it.
 
 ## Testing
 
-A device is tested without a Remote and without the device, with the simulated Remote of
-[Testing a driver](testing.md#the-simulated-remote). Subscribe to an entity of the device to make it wanted, and send
+A device is tested without a Remote and without the device, with the test client of
+[Testing a driver](testing.md#the-test-client). Subscribe to an entity of the device to make it wanted, and send
 `enter_standby`, `exit_standby`, `connect` or `disconnect` to change that. From
 [`tests/devices.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/devices.rs):
 
 ```rust
-let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 subscribe(&mut remote, &["a"]).await;
 expect_wanted(&mut wanted, true).await;
 

@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use ucr_integration::entity::{
     CommandError, CommandHandler, EntityHandle, Raw, RawCommand, Switch, SwitchCommand, SwitchState,
 };
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 fn command(entity_id: &str, cmd_id: &str) -> Option<Value> {
     Some(json!({ "entity_type": "switch", "entity_id": entity_id, "cmd_id": cmd_id }))
@@ -54,7 +54,7 @@ async fn a_command_reaches_the_handler_and_the_state_change_reaches_the_remote()
         .add_entity(entity, lamp.clone())
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("subscribe_events", None).await.unwrap();
     common::drain(&mut remote).await;
 
@@ -80,7 +80,7 @@ async fn invalid_commands_do_not_reach_the_handler() {
         .add_entity(entity, lamp.clone())
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let cases = [
         (command("switch.unknown", "on"), 404, "NOT_FOUND"),
@@ -110,7 +110,7 @@ async fn a_handler_error_is_sent_to_the_remote() {
         .add_entity(entity, Lamp::default())
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let toggle = command("switch.lamp", "toggle");
     let response = remote.request("entity_command", toggle).await.unwrap();
@@ -133,7 +133,7 @@ async fn a_panicking_handler_fails_only_that_command() {
     };
     let entity = Switch::entity("switch.fragile", "Fragile");
     driver.handle.add_entity(entity, handler).await.unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let off = command("switch.fragile", "off");
     let response = remote.request("entity_command", off).await.unwrap();
@@ -157,7 +157,7 @@ async fn a_handler_that_hangs_is_answered_with_a_timeout() {
     };
     let entity = Switch::entity("switch.slow", "Slow");
     driver.handle.add_entity(entity, handler).await.unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let toggle = command("switch.slow", "toggle");
     let response = remote.request("entity_command", toggle).await.unwrap();
@@ -206,7 +206,7 @@ async fn commands_of_one_entity_run_in_order() {
         .add_entity(entity, recorder.clone())
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let first = remote
         .send_request("entity_command", command("a", "one"))
@@ -241,7 +241,7 @@ async fn a_running_command_holds_up_nothing_else() {
             .await
             .unwrap();
     }
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let waiting = remote
         .send_request("entity_command", command("a", "wait"))
@@ -269,7 +269,7 @@ async fn a_running_command_holds_up_nothing_else() {
 }
 
 /// The next response, keeping events such as `entity_removed`.
-async fn next_response(remote: &mut RemoteSimulator) -> Value {
+async fn next_response(remote: &mut TestRemote) -> Value {
     let response = remote.expect("a response", |message| message["kind"] == "resp");
     response.await.unwrap()
 }
@@ -284,7 +284,7 @@ async fn more_than_32_waiting_commands_are_refused() {
         .add_entity(entity, recorder.clone())
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     // One command runs and 32 wait.
     let running = remote

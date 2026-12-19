@@ -27,7 +27,7 @@ the code that talks to your devices.
   discovery, pairing, settings pages, backup and restore, all translated into 15 languages.
 - **Concurrent and robust.** A slow command doesn't block other devices, handler panics are caught, and timeouts are
   enforced. Built on Tokio tasks and channels: one engine task owns the state of the driver.
-- **Testable without a Remote.** `RemoteSimulator` plays the Remote in your tests, and `SetupScript` answers the pages
+- **Testable without a Remote.** `TestRemote` plays the Remote in your tests, and `SetupScript` answers the pages
   of a setup in a unit test.
 - **Ready for the Remote.** A driver template with a packaging script and CI, logs with systemd journal priorities,
   configuration stores, mDNS advertisement and device discovery.
@@ -104,7 +104,7 @@ explains them.
 | Runtime | environment settings of the Remote, configuration and device stores, mDNS advertisement and discovery |
 | Texts | translations from JSON catalogs with ICU MessageFormat, one document per language |
 | Logging | log output for a terminal and the systemd journal, the level at runtime, and message tracing with redaction |
-| Testing | `RemoteSimulator` in the crate [`ucr-integration-testing`](crates/ucr-integration-testing/README.md), and `SetupScript` |
+| Testing | `TestRemote` in the crate [`ucr-integration-testing`](crates/ucr-integration-testing/README.md), and `SetupScript` |
 
 ### Feature flags
 
