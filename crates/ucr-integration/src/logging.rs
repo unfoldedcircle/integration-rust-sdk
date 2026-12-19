@@ -883,12 +883,51 @@ where
             tracing::Level::DEBUG | tracing::Level::TRACE => "<6>",
         };
         writer.write_str(priority)?;
-        let mut record = String::new();
-        self.0.format_event(ctx, Writer::new(&mut record), event)?;
+        let mut line = OneLine {
+            writer: &mut writer,
+            line_break: false,
+        };
+        self.0.format_event(ctx, Writer::new(&mut line), event)?;
         // The line break that ends the record stays.
-        let record = record.strip_suffix('\n').unwrap_or(&record);
-        let record = record.replace(['\n', '\r', '\0'], " ");
-        writeln!(writer, "{record}")
+        writer.write_char('\n')
+    }
+}
+
+/// Writes a record without its line breaks: a space in place of each `\n`, `\r` and `\0`, but
+/// none for a `\n` at its end. Nothing is copied.
+struct OneLine<'a, 'w> {
+    writer: &'a mut Writer<'w>,
+    /// A `\n` was the last character: a space if more follows.
+    line_break: bool,
+}
+
+impl OneLine<'_, '_> {
+    fn write_line_break(&mut self) -> fmt::Result {
+        if std::mem::take(&mut self.line_break) {
+            self.writer.write_char(' ')?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Write for OneLine<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let mut rest = text;
+        while let Some(at) = rest.find(['\n', '\r', '\0']) {
+            self.write_line_break()?;
+            self.writer.write_str(&rest[..at])?;
+            if rest.as_bytes()[at] == b'\n' {
+                self.line_break = true;
+            } else {
+                self.writer.write_char(' ')?;
+            }
+            rest = &rest[at + 1..];
+        }
+        if !rest.is_empty() {
+            self.write_line_break()?;
+            self.writer.write_str(rest)?;
+        }
+        Ok(())
     }
 }
 
@@ -1154,6 +1193,27 @@ mod tests {
         assert!(lines[0].starts_with("<3>"), "{}", lines[0]);
         assert!(lines[0].contains("first  second third"), "{}", lines[0]);
         assert!(lines[1].starts_with("<5>"), "{}", lines[1]);
+    }
+
+    #[test]
+    fn one_line_replaces_the_line_breaks_but_the_last() {
+        let one_line = |parts: &[&str]| {
+            let mut text = String::new();
+            let mut writer = Writer::new(&mut text);
+            let mut line = OneLine {
+                writer: &mut writer,
+                line_break: false,
+            };
+            for part in parts {
+                fmt::Write::write_str(&mut line, part).unwrap();
+            }
+            text
+        };
+        assert_eq!(one_line(&["plain"]), "plain");
+        assert_eq!(one_line(&["a\nb\r\nc\0d\n"]), "a b  c d");
+        assert_eq!(one_line(&["a\n", "\n"]), "a ");
+        assert_eq!(one_line(&["a\n", "b", "\n", ""]), "a b");
+        assert_eq!(one_line(&["\n\na"]), "  a");
     }
 
     #[test]
