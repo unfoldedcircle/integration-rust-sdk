@@ -11,12 +11,11 @@ use std::time::Duration;
 use common::Driver;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tracing_subscriber::fmt::MakeWriter;
 use ucr_integration::Text;
-use ucr_integration::config::{
-    ConfigStore, DeviceChange, DeviceChanges, DeviceConfig, DeviceStore,
-};
+use ucr_integration::config::{ConfigStore, DeviceChange, DeviceConfig, DeviceStore};
+use ucr_integration::entity::{CommandError, EntityHandle, Switch, SwitchCommand};
 use ucr_integration::i18n::Catalog;
 use ucr_integration::setup::{
     Candidate, Confirmation, DeviceSetup, DeviceSetupFlow, Field, Form, InputValues, MenuAction,
@@ -382,7 +381,8 @@ struct Setup {
     driver: Driver,
     tvs: TvSetup,
     devices: DeviceStore<Tv>,
-    changes: DeviceChanges<Tv>,
+    /// The changes the driver's follower read.
+    changes: mpsc::UnboundedReceiver<DeviceChange<Tv>>,
     dir: PathBuf,
 }
 
@@ -414,10 +414,19 @@ async fn setup_with_flow(
     for tv in stored {
         devices.add_or_update(tv.clone()).await.unwrap();
     }
-    let mut changes = devices.changes();
+    let mut follower = devices.changes();
     for tv in stored {
-        assert_eq!(changes.next().await, Some(DeviceChange::Added(tv.clone())));
+        assert_eq!(follower.next().await, Some(DeviceChange::Added(tv.clone())));
     }
+    // The follower reads each change at once, as a driver's does: the end of a setup waits for it.
+    let (sender, changes) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(change) = follower.next().await {
+            if sender.send(change).is_err() {
+                break;
+            }
+        }
+    });
     // The driver words one text of the pages for its devices.
     let own = r#"{ "setup": { "devices": { "address": { "note": "Enter the IP address of the TV." } } } }"#;
     let own = Catalog::builder().language("en_US", own).build().unwrap();
@@ -438,12 +447,12 @@ impl Setup {
     }
 
     async fn change(&mut self) -> DeviceChange<Tv> {
-        let change = tokio::time::timeout(Duration::from_secs(2), self.changes.next()).await;
+        let change = tokio::time::timeout(Duration::from_secs(2), self.changes.recv()).await;
         change.expect("a change in time").unwrap()
     }
 
     async fn no_change(&mut self) {
-        let change = tokio::time::timeout(Duration::from_millis(100), self.changes.next()).await;
+        let change = tokio::time::timeout(Duration::from_millis(100), self.changes.recv()).await;
         assert!(change.is_err(), "unexpected change: {change:?}");
     }
 }
@@ -622,6 +631,65 @@ async fn a_first_setup_finds_pairs_and_stores_a_device() {
         ["discover all", "pair 2", "apply connection 2"]
     );
     assert_eq!(setup.devices.all(), [tv("2")]);
+}
+
+#[tokio::test]
+async fn the_setup_ends_after_the_driver_added_the_entities_of_the_device() {
+    let setup = setup_with(&[]).await;
+    // A driver that adds the entities of a device when it reads the change.
+    let mut follower = setup.devices.changes();
+    let handle = setup.driver.handle.clone();
+    tokio::spawn(async move {
+        while let Some(change) = follower.next().await {
+            if let DeviceChange::Added(tv) = change {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let device = handle.add_device(tv.id()).await.unwrap();
+                for index in 0..20 {
+                    let id = format!("{}.{index}", tv.id());
+                    let handler = async |_: EntityHandle<Switch>,
+                                         _: SwitchCommand|
+                           -> Result<(), CommandError> { Ok(()) };
+                    device
+                        .add_entity(Switch::entity(&id, id.as_str()), handler)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    });
+    let mut remote = setup.remote().await;
+    start(&mut remote, false).await;
+    page(&mut remote).await;
+    answer(&mut remote, json!({ "uc.choice": "2" })).await;
+    assert_eq!(page(&mut remote).await.0, "Pairing");
+    answer(&mut remote, json!({ "pin": "1234" })).await;
+    settings_kept(&mut remote).await;
+    assert_eq!(result(&mut remote).await.to_string(), OK);
+
+    let response = remote.request("get_available_entities", None).await;
+    let entities = &response.unwrap()["msg_data"]["available_entities"];
+    assert_eq!(entities.as_array().map(Vec::len), Some(20), "{entities}");
+}
+
+#[tokio::test]
+async fn a_follower_that_does_not_read_delays_the_end_of_the_setup_by_the_limit() {
+    let setup = setup_with(&[]).await;
+    let _unread = setup.devices.changes();
+    let mut remote = TestRemote::builder(setup.driver.addr)
+        .timeout(Duration::from_secs(10))
+        .connect()
+        .await
+        .unwrap();
+    start(&mut remote, false).await;
+    page(&mut remote).await;
+    answer(&mut remote, json!({ "uc.choice": "2" })).await;
+    assert_eq!(page(&mut remote).await.0, "Pairing");
+    answer(&mut remote, json!({ "pin": "1234" })).await;
+    let stored = std::time::Instant::now();
+    settings_kept(&mut remote).await;
+    assert_eq!(result(&mut remote).await.to_string(), OK);
+    let waited = stored.elapsed();
+    assert!(waited >= Duration::from_secs(5), "{waited:?}");
 }
 
 #[tokio::test]
