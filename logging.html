@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e967f59a.js";
+            window.path_to_searchindex_js = "searchindex-cd4e96e8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -253,7 +253,8 @@ warning.</p>
 <p>Its level, <code>debug</code> here, is the default. Its levels per target, <code>mdns_sd=trace</code> here, apply in addition. They stay when
 the level changes while the driver runs.</p>
 <p><strong>The quiet mDNS crate.</strong> The mDNS crate <code>mdns_sd</code> floods the output below info. So its records only come through from
-info, whatever the level of the driver, also when the level changes. To see them, name the crate in <code>RUST_LOG</code>:</p>
+info, also when the level of the driver is debug or trace, and when the level changes. A lower level, such as warn,
+applies to it as to the others. To see more of it, name the crate in <code>RUST_LOG</code>:</p>
 <pre><code class="language-shell">RUST_LOG=info,mdns_sd=debug cargo run
 </code></pre>
 <h2 id="logs-on-the-remote"><a class="header" href="#logs-on-the-remote">Logs on the Remote</a></h2>
@@ -323,7 +324,7 @@ returns changes the levels while the driver runs:</p>
 <p><strong>A filter</strong> is written as <code>RUST_LOG</code> is: a level and <code>target=level</code> entries, such as <code>info,my_driver=debug</code>. A level
 is a filter too. Its levels are laid over those the driver has without it, by target:</p>
 <ol>
-<li>the built-in level of <code>mdns_sd</code>, info;</li>
+<li>the built-in level of <code>mdns_sd</code>: info, or the default level if that is lower;</li>
 <li><code>RUST_LOG</code>;</li>
 <li>the filter of the driver: set with <code>set_filter</code>, or kept as an override.</li>
 </ol>
