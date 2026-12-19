@@ -1638,7 +1638,7 @@ impl Core {
                 send(outgoing::entity_states(id, &states));
             }
             Ok(R2Request::EntityCommand) => {
-                let Some(command) = wire::data::<wire::EntityCommand>(data) else {
+                let Some(mut command) = wire::data::<wire::EntityCommand>(data) else {
                     return send(bad_request());
                 };
                 let Some(record) = self.entities.get(&command.entity_id) else {
@@ -1654,18 +1654,21 @@ impl Core {
                     let (entity, cmd_id) = (command.entity_id, command.cmd_id);
                     return self.voice_start(conn, id, entity, &cmd_id, &params, effects);
                 }
-                let lane = lane_of(&command.entity_id, record.device.as_deref());
                 let press_and_hold = record.def.entity_type == EntityType::Remote.as_ref()
                     && (record.def.features.iter())
                         .any(|feature| feature == IntgRemoteFeature::StopSend.as_ref());
-                let params = command.params.clone().unwrap_or_default();
-                if press_and_hold
-                    && self.press_and_hold(conn, id, &lane, &command, &params, effects)
-                {
-                    return;
+                let mut params = command.params.take().unwrap_or_default();
+                // Without press-and-hold and without a hold, the lane plays no part here.
+                if press_and_hold || !self.holds.is_empty() {
+                    let lane = lane_of(&command.entity_id, record.device.as_deref());
+                    if press_and_hold
+                        && self.press_and_hold(conn, id, &lane, &command, &mut params, effects)
+                    {
+                        return;
+                    }
+                    // A hold owns its lane: any other command ends it first.
+                    self.end_hold(&lane, ReleaseReason::Replaced, effects);
                 }
-                // A hold owns its lane: any other command ends it first.
-                self.end_hold(&lane, ReleaseReason::Replaced, effects);
                 effects.push(Effect::Dispatch(Dispatch {
                     conn,
                     req_id: id,
@@ -1807,14 +1810,15 @@ impl Core {
 
     /// Handles a command for a remote entity with press-and-hold, if it is part of a hold:
     /// the start of a hold, a keep-alive, or `stop_send` while the entity holds a button.
-    /// Returns `false` for any other command, which then ends the hold of the lane.
+    /// Returns `false` for any other command, which then ends the hold of the lane. It takes
+    /// `params` only when it starts a hold.
     fn press_and_hold(
         &mut self,
         conn: ConnId,
         req_id: u32,
         lane: &str,
         command: &wire::EntityCommand,
-        params: &Map<String, Value>,
+        params: &mut Map<String, Value>,
         effects: &mut Vec<Effect>,
     ) -> bool {
         let ok = |effects: &mut Vec<Effect>| {
@@ -1875,7 +1879,7 @@ impl Core {
             req_id,
             entity_id: entity_id.clone(),
             cmd_id: command.cmd_id.clone(),
-            params: params.clone(),
+            params: std::mem::take(params),
             hold: Some(HoldStart {
                 id: hold.id,
                 command: hold.command.clone(),
