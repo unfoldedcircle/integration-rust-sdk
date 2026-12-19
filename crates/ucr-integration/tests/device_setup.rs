@@ -105,6 +105,8 @@ struct TvSetup {
     actions: Vec<MenuAction>,
     /// The ids of the TVs that need to be paired again.
     unpaired: Vec<String>,
+    /// The ids of the TVs that cannot be paired again.
+    not_repairable: Vec<String>,
 }
 
 impl Default for TvSetup {
@@ -123,6 +125,7 @@ impl Default for TvSetup {
                 MenuAction::new("info", "Information"),
             ],
             unpaired: Vec::new(),
+            not_repairable: Vec::new(),
         }
     }
 }
@@ -298,6 +301,10 @@ impl DeviceSetup for TvSetup {
 
     fn menu_actions(&self) -> Vec<MenuAction> {
         self.actions.clone()
+    }
+
+    fn action_applies(&self, action: &str, tv: &Tv) -> bool {
+        action != "repair" || !self.not_repairable.contains(&tv.id)
     }
 
     async fn action(
@@ -1366,6 +1373,43 @@ async fn the_menu_runs_the_own_actions_of_the_driver() {
     setup.no_change().await;
     assert_eq!(setup.tvs.calls(), ["info none"]);
     assert_eq!(setup.devices.all(), [tv("1"), repaired]);
+}
+
+#[tokio::test]
+async fn an_own_action_for_a_device_lists_the_devices_it_applies_to() {
+    let tvs = TvSetup {
+        not_repairable: vec!["2".into()],
+        ..TvSetup::default()
+    };
+    let stored = [tv("1"), tv("2"), tv("3")];
+    let setup = setup_with_flow(&stored, tvs, |flow| flow).await;
+    let mut remote = setup.remote().await;
+    start(&mut remote, true).await;
+    assert_eq!(page(&mut remote).await.0, "Configuration mode");
+    answer(&mut remote, json!({ "uc.action": "repair" })).await;
+    device(&mut remote, "Pair again", json!(["1", "3"]), "3").await;
+    paired(&mut remote).await;
+    assert_eq!(result(&mut remote).await.to_string(), OK);
+    // A device it does not apply to is refused.
+    start(&mut remote, true).await;
+    assert_eq!(page(&mut remote).await.0, "Configuration mode");
+    answer(&mut remote, json!({ "uc.action": "repair" })).await;
+    page(&mut remote).await;
+    answer(&mut remote, json!({ "uc.device": "2" })).await;
+    assert_eq!(result(&mut remote).await[0], "ERROR");
+
+    // It applies to none: the menu leaves it out.
+    let tvs = TvSetup {
+        not_repairable: vec!["1".into(), "2".into()],
+        ..TvSetup::default()
+    };
+    let setup = setup_with_flow(&stored[..2], tvs, |flow| flow).await;
+    let mut remote = setup.remote().await;
+    start(&mut remote, true).await;
+    let (_, fields) = page(&mut remote).await;
+    let actions = fields["uc.action"].as_array().unwrap();
+    assert!(!actions.contains(&json!("repair")), "{fields}");
+    assert!(actions.contains(&json!("info")), "{fields}");
 }
 
 #[tokio::test]

@@ -11,6 +11,9 @@ _Changes in the next release_
 
 ### Added
 
+- `DeviceSetup::action_applies(&self, action, device)`: an own menu action for a device applies only to some of the
+  configured devices. The device page lists only those, and the menu leaves the action out when it applies to none.
+  The default is `true` (#194).
 - Artwork downloads ask well-known media servers for the image at the size the library needs: built-in size rules for
   Plex transcode URLs, Jellyfin and Emby image URLs, the size suffix of Google's image servers and YouTube `sddefault`
   thumbnails, on by default. A driver adds its own with `ArtworkConfig::size_rule` (a `SizeRule` or a closure) and turns
