@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-cd4e96e8.js";
+            window.path_to_searchindex_js = "searchindex-a66f1962.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -348,6 +348,7 @@ UI of the Remote has its own and aborts the setup.</p>
 </thead>
 <tbody>
 <tr><td><code>command_timeout</code></td><td>10 seconds</td><td>how long a command may take, the wait behind other commands of its device included</td></tr>
+<tr><td><code>connect_wait</code></td><td>1.5 seconds</td><td>how long a command waits for its device to connect, see <a href="devices.html#connection-states">Devices</a>; zero for not at all</td></tr>
 <tr><td><code>heartbeat</code></td><td>20 s interval, 40 s timeout</td><td>the ping to a Remote, and when a silent connection is closed</td></tr>
 <tr><td><code>max_message_size</code></td><td>256 KiB</td><td>the largest message a Remote may send</td></tr>
 <tr><td><code>max_connections</code></td><td>10</td><td>how many connections may be open at once</td></tr>
