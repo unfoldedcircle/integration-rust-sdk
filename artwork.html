@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-49fcf196.js";
+            window.path_to_searchindex_js = "searchindex-f5608d4b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -232,6 +232,24 @@ images of a removed device can be removed:</p>
 artwork.clear().await?;
 <span class="boring">}</span></code></pre>
 <p><code>clear</code> also removes images that an entity still reports: remove the entities first.</p>
+<h3 id="images-that-cannot-be-downloaded-again"><a class="header" href="#images-that-cannot-be-downloaded-again">Images that cannot be downloaded again</a></h3>
+<p>Some images come from a source that is gone after a while: a server that a device runs only for a moment, a one-time
+upload. The cache would remove such an image once no entity shows it, and a later load could not get it again.
+<code>keep(source)</code> loads the image now and keeps it until the driver removes it. It replaces the image of its key, kept or
+cached, in all sizes, so call it again when the image changes. A kept image is used like any other: a source with its
+key, or <code>cached(key)</code>, finds it without loading anything.</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>let apps = integration.artwork().scoped(device_id);
+// Right after reading the list of apps, while the device serves the banners:
+apps.keep(ArtworkSource::from(banner_bytes).with_key(&amp;app_id)).await?;
+// When the app is removed:
+apps.remove(&amp;app_id).await?;
+<span class="boring">}</span></code></pre>
+<p><code>remove(key)</code> removes the image of one key in the scope, kept or cached; <code>clear</code> removes the kept images of the scope as
+well. The kept images are files in <code>kept</code> in the cache directory and stay over a restart. They have a limit of their
+own, 10 MB by default, set with <code>ArtworkConfig::kept_size_mb</code>; 0 keeps none. They are never removed to make room: a
+<code>keep</code> that does not fit fails with <code>ArtworkError::Storage</code> and changes nothing.</p>
 <h3 id="deferred-artwork"><a class="header" href="#deferred-artwork">Deferred artwork</a></h3>
 <p><code>defer(source)</code> returns artwork without loading it. A browse answer with 50 thumbnails goes out at once; each image is
 loaded when a Remote requests it. The library remembers the 1000 most recently used sources and those of artwork in
@@ -255,7 +273,8 @@ covers.show(cover_bytes);
 <p>A driver that sets <code>image_url</code> itself for the same player calls <code>covers.clear()</code> first.</p>
 <h3 id="which-calls-are-synchronous"><a class="header" href="#which-calls-are-synchronous">Which calls are synchronous</a></h3>
 <p><code>defer</code>, <code>scoped</code>, <code>for_player</code>, <code>preferred_sizes</code>, <code>PlayerArtwork::show</code> and <code>clear</code> do no I/O and can be called
-anywhere. <code>load</code>, <code>cached</code>, <code>clear</code> of the store and <code>fetch</code> are <code>async</code>: they read and write files or the network.</p>
+anywhere. <code>load</code>, <code>keep</code>, <code>remove</code>, <code>cached</code>, <code>clear</code> of the store and <code>fetch</code> are <code>async</code>: they read and write files
+or the network.</p>
 <h3 id="a-device-that-scales-itself"><a class="header" href="#a-device-that-scales-itself">A device that scales itself</a></h3>
 <p><code>preferred_sizes()</code> returns the sizes the Remote shows. <code>fetch(request)</code> downloads an image without scaling or
 caching it, from its URL as it is, and <code>Image::fit</code>, <code>to_base64</code> and <code>to_data_uri</code> work with it directly, for example for the image of a
@@ -275,7 +294,8 @@ that is over 128 KiB even as a JPEG image, so you can show an icon of your own; 
 <p>The images are files in <code>artwork</code> in the <a href="packaging.html#the-environment-variables">data directory</a>, or in the directory
 of <code>ArtworkConfig::cache_dir</code>. They may take 100 MB by default; <code>cache_size_mb</code> or <code>UC_ARTWORK_CACHE_SIZE_MB</code> sets
 another limit, and the variable wins. The least recently used images are removed to make room, never one that an
-entity reports. A limit of 0, or a directory that cannot be written, keeps at most 8 MiB in memory instead.</p>
+entity reports, nor a kept one. A limit of 0, or a directory that cannot be written, keeps at most 8 MiB in memory
+instead.</p>
 <h2 id="what-is-public"><a class="header" href="#what-is-public">What is public</a></h2>
 <p>The library answers <code>GET</code> and <code>HEAD</code> for <code>/artwork/...</code> on the port of the driver, plain or with TLS, without the token
 of the driver: the Remote downloads images without it. Anyone who can reach the driver and knows the URL of an image can
