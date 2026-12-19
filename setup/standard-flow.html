@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-8ef13ca3.js";
+            window.path_to_searchindex_js = "../searchindex-49fcf196.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ef63b970.js"></script>
@@ -218,7 +218,7 @@ when it is offered, <code>add</code> otherwise, and <code>reset</code> for <code
 <tr><td><code>reset</code></td><td>a device is configured, or <code>single_device</code></td><td>the steps of a first setup; replaces all devices</td></tr>
 <tr><td><code>backup</code></td><td>advanced setup, a device is configured</td><td>the devices as JSON text to copy; changes nothing</td></tr>
 <tr><td><code>restore</code></td><td>advanced setup</td><td>an empty text field; a list pasted there replaces the devices, once the library’s checks and the driver’s <code>check_restore</code> accept it</td></tr>
-<tr><td>the driver’s own actions</td><td><code>menu_actions</code>; one made with <code>MenuAction::for_device</code> only when a device is configured, one made <code>advanced()</code> only in the advanced setup</td><td>for <code>MenuAction::for_device</code>, asks for the device; then the driver’s conversation <code>action</code>, then store what it returns</td></tr>
+<tr><td>the driver’s own actions</td><td><code>menu_actions</code>; one made with <code>MenuAction::for_device</code> only when a configured device is one it applies to (<code>action_applies</code>), one made <code>advanced()</code> only in the advanced setup</td><td>for <code>MenuAction::for_device</code>, asks for the device; then the driver’s conversation <code>action</code>, then store what it returns</td></tr>
 </tbody>
 </table>
 </div>
