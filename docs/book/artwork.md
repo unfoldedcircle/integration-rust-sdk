@@ -67,6 +67,27 @@ artwork.clear().await?;
 
 `clear` also removes images that an entity still reports: remove the entities first.
 
+### Images that cannot be downloaded again
+
+Some images come from a source that is gone after a while: a server that a device runs only for a moment, a one-time
+upload. The cache would remove such an image once no entity shows it, and a later load could not get it again.
+`keep(source)` loads the image now and keeps it until the driver removes it. It replaces the image of its key, kept or
+cached, in all sizes, so call it again when the image changes. A kept image is used like any other: a source with its
+key, or `cached(key)`, finds it without loading anything.
+
+```rust
+let apps = integration.artwork().scoped(device_id);
+// Right after reading the list of apps, while the device serves the banners:
+apps.keep(ArtworkSource::from(banner_bytes).with_key(&app_id)).await?;
+// When the app is removed:
+apps.remove(&app_id).await?;
+```
+
+`remove(key)` removes the image of one key in the scope, kept or cached; `clear` removes the kept images of the scope as
+well. The kept images are files in `kept` in the cache directory and stay over a restart. They have a limit of their
+own, 10 MB by default, set with `ArtworkConfig::kept_size_mb`; 0 keeps none. They are never removed to make room: a
+`keep` that does not fit fails with `ArtworkError::Storage` and changes nothing.
+
 ### Deferred artwork
 
 `defer(source)` returns artwork without loading it. A browse answer with 50 thumbnails goes out at once; each image is
@@ -96,7 +117,8 @@ A driver that sets `image_url` itself for the same player calls `covers.clear()`
 ### Which calls are synchronous
 
 `defer`, `scoped`, `for_player`, `preferred_sizes`, `PlayerArtwork::show` and `clear` do no I/O and can be called
-anywhere. `load`, `cached`, `clear` of the store and `fetch` are `async`: they read and write files or the network.
+anywhere. `load`, `keep`, `remove`, `cached`, `clear` of the store and `fetch` are `async`: they read and write files
+or the network.
 
 ### A device that scales itself
 
@@ -125,7 +147,8 @@ that is over 128 KiB even as a JPEG image, so you can show an icon of your own; 
 The images are files in `artwork` in the [data directory](packaging.md#the-environment-variables), or in the directory
 of `ArtworkConfig::cache_dir`. They may take 100 MB by default; `cache_size_mb` or `UC_ARTWORK_CACHE_SIZE_MB` sets
 another limit, and the variable wins. The least recently used images are removed to make room, never one that an
-entity reports. A limit of 0, or a directory that cannot be written, keeps at most 8 MiB in memory instead.
+entity reports, nor a kept one. A limit of 0, or a directory that cannot be written, keeps at most 8 MiB in memory
+instead.
 
 ## What is public
 

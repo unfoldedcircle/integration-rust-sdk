@@ -11,6 +11,11 @@ _Changes in the next release_
 
 ### Added
 
+- `ArtworkStore::keep(source)` loads an image now and keeps it until the driver removes it, for an image the driver
+  cannot download again. It replaces the image of its key in all sizes, is never removed to make room, and stays over
+  a restart, in `kept` in the cache directory, within `ArtworkConfig::kept_size_mb` (10 by default). A source with the
+  key finds it. `ArtworkStore::remove(key)` removes the image of one key, kept or cached, and `clear` removes the kept
+  images of its scope as well (#193).
 - Artwork downloads ask well-known media servers for the image at the size the library needs: built-in size rules for
   Plex transcode URLs, Jellyfin and Emby image URLs, the size suffix of Google's image servers and YouTube `sddefault`
   thumbnails, on by default. A driver adds its own with `ArtworkConfig::size_rule` (a `SizeRule` or a closure) and turns
