@@ -7,10 +7,10 @@ in parentheses.
 
 **A first setup**, after the intro page:
 
-1. **Advanced** (`advanced`): only in the advanced setup, a dropdown `uc.mode` with `search` (selected), `address`, unless
-   the flow is `without_address_entry`, and `restore`. With one mode left, the page is skipped. `restore` shows the
-   **restore** page (`restore`), with an empty text field; the pasted list becomes the devices, without the steps
-   below.
+1. **Advanced** (`advanced`): only in the advanced setup, a dropdown `uc.mode` with `search` (selected), `address`,
+   unless the flow is `without_address_entry`, and `restore`. With one mode left, the page is skipped. `restore` shows
+   the **restore** page (`restore`), with an empty text field; the pasted list becomes the devices, without the steps
+   below. A list the driver refuses in `check_restore` shows the page again with its message.
 2. **Pre-search** (`search`): the driver's page from `search_form`, if it returns one: what the search needs, such as
    an account. Not shown on the address path.
 3. **Address** (`address`): only for the mode `address`, the address, followed by the fields of the pre-search page.
@@ -39,15 +39,16 @@ when it is offered, `add` otherwise, and `reset` for `single_device` without set
 | `remove` | a device is configured, not `single_device` | asks for the device, then removes it |
 | `reset` | a device is configured, or `single_device` | the steps of a first setup; replaces all devices |
 | `backup` | advanced setup, a device is configured | the devices as JSON text to copy; changes nothing |
-| `restore` | advanced setup | an empty text field; a list pasted there replaces the devices |
+| `restore` | advanced setup | an empty text field; a list pasted there replaces the devices, once the library's checks and the driver's `check_restore` accept it |
 | the driver's own actions | `menu_actions`; one made with `MenuAction::for_device` only when a device is configured, one made `advanced()` only in the advanced setup | for `MenuAction::for_device`, asks for the device; then the driver's conversation `action`, then store what it returns |
 
 An action for a device asks for the device on the **device page** (`device`): a dropdown of the configured devices
 (`uc.device`), titled with the label of the action. For `configure` it lists only the devices with a settings form. With
 one device to choose from, and always with `single_device`, the page is skipped, except for `remove`: the user confirms
-a removal on the page, also of the only device. The other actions need no device and
-show no device page. The Integration API cannot show a field depending on another one, so the menu cannot ask for a
-device only for some actions.
+a removal on the page, also of the only device. The other actions need no device and show no device page. The
+Integration API cannot show a field depending on another one, so the menu cannot ask for a device only for some actions.
+A device that needs the user, such as a TV that rejected the pairing, is listed as `! <name> (<id>): <reason>` when
+`DeviceSetup::attention` returns a reason for it, and an own action for a device preselects the first such device.
 
 With `with_log_level`, the menu of the advanced setup has the action `log_level` as its last entry. It shows a page
 with the field `uc.log_level`, where the user overrides the log level of the driver or sets it back. It needs no device.

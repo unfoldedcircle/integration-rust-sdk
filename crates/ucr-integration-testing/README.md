@@ -1,16 +1,21 @@
 # ucr-integration-testing
 
-A simulated Remote for testing an integration driver built with
+A scripted test client in the Remote's place, for testing an integration driver built with
 [`ucr-integration`](../ucr-integration), without a Remote and without a device.
 
-`RemoteSimulator` plays the Remote's side of the
+`TestRemote` talks to the driver over the
 [Integration API](https://github.com/unfoldedcircle/core-api/tree/main/integration-api). It connects to the
-driver over WebSocket, sends requests and events, and returns what the driver sends. Messages are
+driver over WebSocket, sends the requests and events a test tells it to, in the order and at the time the test chooses,
+and returns what the driver sends. Messages are
 `serde_json::Value`s in the form they have on the wire, for example
 `{"kind": "resp", "req_id": 1, "msg": "driver_version", "code": 200, "msg_data": {…}}`, so a test checks exactly what a
 Remote would get.
 
-⚠️ Like the library, the simulator is under development, and its interface can still change.
+It is not the Core Simulator, which runs the Remote's own software. It does not reproduce the Remote's behaviour or
+timing: it has no UI, no keep-alive or repeat timing of its own, and it waits for an answer only when the test does. A
+test shows what the driver does with the messages the test sends, not what a Remote sends.
+
+⚠️ Like the library, the test client is under development, and its interface can still change.
 
 ## Setup
 
@@ -29,13 +34,13 @@ tokio = { version = "1", features = ["macros", "rt"] }
 ## A first test
 
 The test starts the driver on a free port of the loopback interface, without mDNS advertisement, so that tests can run
-in parallel. Then it connects the simulator and talks to the driver as a Remote does.
+in parallel. Then it connects the test client and talks to the driver as a Remote does.
 
 ```rust
 use serde_json::json;
 use ucr_integration::entity::{CommandError, EntityHandle, Switch, SwitchCommand, SwitchState};
 use ucr_integration::{DriverMetadata, Integration};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 async fn switch(lamp: EntityHandle<Switch>, command: SwitchCommand) -> Result<(), CommandError> {
     let state = match command {
@@ -65,7 +70,7 @@ async fn the_lamp_switches_on() {
     tokio::spawn(integration.run_until(std::future::pending()));
 
     // Connects, and waits until the driver has authenticated it.
-    let mut remote = RemoteSimulator::connect(addr).await.unwrap();
+    let mut remote = TestRemote::connect(addr).await.unwrap();
 
     // What a Remote does at the start of a session: subscribe, then read the states.
     let subscribe = json!({ "entity_ids": ["switch.lamp"] });
@@ -85,13 +90,13 @@ The address and port are set in code, so the environment variables of the Remote
 `UC_INTEGRATION_HTTP_PORT`) don't change them. Other settings are still read from the environment of the shell that runs
 the tests, `UC_SETUP_TIMEOUT` for example.
 
-## What the simulator does for you
+## What the test client does for you
 
 - **Authentication.** `connect` waits for the driver's `authentication` message. With a token, set it with
-  `RemoteSimulator::builder(addr).header_token(…)`. To test authentication itself, `manual_authentication()` leaves the
+  `TestRemote::builder(addr).header_token(…)`. To test authentication itself, `manual_authentication()` leaves the
   first message to the test.
 - **The driver's requests.** After the authentication the driver asks the Remote for its version, the entity types it
-  supports and its localization. The simulator answers them while a later call waits, as a Remote with API `0.20.0`,
+  supports and its localization. The test client answers them while a later call waits, as a Remote with API `0.20.0`,
   core `0.88.2` and firmware `2.15.0` that supports every entity type and uses `en_US`. `api_version`, `core_version`
   and `os_version` change the versions; `manual_answers()` leaves the requests to the test.
 - **Messages in between.** `request` returns the response to its request, and `expect_event` the next event with that
@@ -107,7 +112,7 @@ the tests, `UC_SETUP_TIMEOUT` for example.
   Remote has read the states with `get_entity_states` in this session; until then, the response to that read carries
   them. A test that subscribes and then waits for an `entity_change` with the current state waits in vain. Changes that
   the driver reports after the subscription arrive either way.
-- **Each call waits 2 seconds** by default, then fails with `SimulatorError::Timeout`. `timeout(…)` on the builder
+- **Each call waits 2 seconds** by default, then fails with `TestRemoteError::Timeout`. `timeout(…)` on the builder
   changes it. `expect_silence(duration)` checks that the driver sends nothing.
 - **A test of a long timeout** skips the wait with Tokio's paused clock. Pause it only around the wait, with the
   `test-util` feature of `tokio` and the default single-thread runtime of `#[tokio::test]`. The crate documentation has
@@ -160,10 +165,10 @@ the error code, such as `NOT_FOUND`.
 The driver's own part of a setup, without a socket, is tested with `SetupScript` of the library itself: see the
 feature `testing` of [`ucr-integration`](../ucr-integration).
 
-The calls return `SimulatorError`: `Rejected` with the HTTP status if the driver refused the connection, `Timeout` and
+The calls return `TestRemoteError`: `Rejected` with the HTTP status if the driver refused the connection, `Timeout` and
 `Closed` while waiting, `Connection` if a message could not be sent, `Unexpected` if something else arrived.
 
-The tests of the library use the simulator for every part of the API: see [crates/ucr-integration/tests](../ucr-integration/tests),
+The tests of the library use the test client for every part of the API: see [crates/ucr-integration/tests](../ucr-integration/tests),
 for example `setup.rs` for a setup flow, `voice.rs` for a voice session and `entities.rs` for subscriptions and
 updates.
 

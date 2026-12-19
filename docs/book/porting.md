@@ -95,9 +95,9 @@ its own, answer `Ok` at once, and let the next command stop it between two sends
 
 **Before:** the driver served images on its WebSocket port, with a plain HTTP request.
 
-**Now:** the library serves only WebSocket on its port. Give `MediaPlayerUpdate::image_url` a URL of the device, or a
-data URI with a base64 image for a small one. A driver that needs to serve images opens its own listener: the
-Integration API asks for ports above 10000 for a second server socket, and a listener on port 0 gets a free one.
+**Now:** give `MediaPlayerUpdate::image_url` a URL of the device if the Remote can reach it. Otherwise the feature
+`artwork` loads, scales and caches the image and serves it on the WebSocket port, with the address each Remote
+connected to; see [Artwork](artwork.md). A driver no longer needs a listener of its own for images.
 
 ## Strict input, with a reason
 
@@ -125,7 +125,7 @@ Don't carry these over from the old driver:
 | A page that waits for a button press on the device, with a loop that polls | `SetupUi::wait_for` in the standard flow, `SetupContext::wait_for` in an own flow |
 | Its own log setup for the systemd journal | `logging::init` |
 | A debug option in its setup | `DeviceSetupFlow::with_log_level`, or `LogHandle::override_field` with `override_from_field` in an own flow; `LogHandle::with_driver_targets` for debug of the driver only |
-| A test client that plays the Remote | `RemoteSimulator` of the crate `ucr-integration-testing`, see [Testing a driver](testing.md) |
+| A test client that plays the Remote | `TestRemote` of the crate `ucr-integration-testing`, see [Testing a driver](testing.md) |
 
 ## Panics
 

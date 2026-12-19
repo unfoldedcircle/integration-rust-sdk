@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use ucr_integration::entity::{CommandError, EntityHandle, Switch, SwitchCommand};
 use ucr_integration::setup::{Confirmation, Field, Form, SetupContext, SetupError};
-use ucr_integration_testing::{RemoteSimulator, SetupResult, SetupStep};
+use ucr_integration_testing::{SetupResult, SetupStep, TestRemote};
 
 const PIN: u16 = 4711;
 
@@ -52,7 +52,7 @@ async fn driver() -> (Driver, Seen) {
     (driver, seen)
 }
 
-async fn start(remote: &mut RemoteSimulator, address: &str) {
+async fn start(remote: &mut TestRemote, address: &str) {
     let data = json!({ "setup_data": { "address": address } });
     let response = remote.request("setup_driver", Some(data)).await.unwrap();
     assert_eq!(
@@ -64,13 +64,13 @@ async fn start(remote: &mut RemoteSimulator, address: &str) {
 }
 
 /// The data of the next `driver_setup_change` event.
-async fn setup_event(remote: &mut RemoteSimulator) -> Value {
+async fn setup_event(remote: &mut TestRemote) -> Value {
     let event = remote.expect_event("driver_setup_change").await.unwrap();
     assert_eq!(event["cat"], "DEVICE");
     event["msg_data"].clone()
 }
 
-async fn answer(remote: &mut RemoteSimulator, data: Value) -> Value {
+async fn answer(remote: &mut TestRemote, data: Value) -> Value {
     remote
         .request("set_driver_user_data", Some(data))
         .await
@@ -80,7 +80,7 @@ async fn answer(remote: &mut RemoteSimulator, data: Value) -> Value {
 #[tokio::test]
 async fn a_driver_without_a_flow_is_set_up_at_once() {
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let data = json!({ "setup_data": {} });
     let response = remote.request("setup_driver", Some(data)).await.unwrap();
@@ -94,7 +94,7 @@ async fn a_driver_without_a_flow_is_set_up_at_once() {
 #[tokio::test]
 async fn a_setup_from_the_first_page_to_the_end() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let data =
         json!({ "reconfigure": true, "setup_data": { "address": "10.0.0.5" }, "language": "de" });
@@ -151,9 +151,9 @@ async fn a_setup_from_the_first_page_to_the_end() {
 }
 
 #[tokio::test]
-async fn the_setup_session_of_the_simulator_runs_a_setup() {
+async fn the_setup_session_of_the_test_client_runs_a_setup() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let mut setup = remote
         .start_setup(false, json!({ "address": "10.0.0.5" }))
@@ -221,7 +221,7 @@ async fn the_setup_session_of_the_simulator_runs_a_setup() {
 #[tokio::test]
 async fn an_older_remote_gets_the_message_on_the_page() {
     let (driver, seen) = driver().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .api_version("0.18.0")
         .connect()
         .await
@@ -251,7 +251,7 @@ async fn an_older_remote_gets_the_message_on_the_page() {
 #[tokio::test]
 async fn an_older_remote_gets_the_next_page_after_a_pause() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .core_version("0.88.1-bt")
         .os_version("2.14.3")
         .connect()
@@ -274,7 +274,7 @@ async fn an_older_remote_gets_the_next_page_after_a_pause() {
 #[tokio::test]
 async fn an_error_of_the_flow_ends_the_setup() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     // Let the driver learn the version of the Remote.
     for _ in 0..3 {
         remote.request("get_driver_version", None).await.unwrap();
@@ -316,7 +316,7 @@ async fn an_error_of_the_flow_ends_the_setup() {
 #[tokio::test]
 async fn a_declined_confirmation_ends_the_setup() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote, "10.0.0.5").await;
     setup_event(&mut remote).await;
     answer(
@@ -337,7 +337,7 @@ async fn a_declined_confirmation_ends_the_setup() {
 #[tokio::test]
 async fn an_aborted_setup_ends_silently_and_another_can_start() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote, "10.0.0.5").await;
     setup_event(&mut remote).await;
 
@@ -360,12 +360,12 @@ async fn an_aborted_setup_ends_silently_and_another_can_start() {
 #[tokio::test]
 async fn a_setup_ends_when_its_remote_disconnects() {
     let (driver, _) = driver().await;
-    let mut first = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut first = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut first, "10.0.0.5").await;
     setup_event(&mut first).await;
 
     // While the first setup runs, another Remote cannot start one.
-    let mut second = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut second = TestRemote::connect(driver.addr).await.unwrap();
     let data = json!({ "setup_data": { "address": "10.0.0.5" } });
     let response = second.request("setup_driver", Some(data)).await.unwrap();
     assert_eq!(response["code"], 503);
@@ -391,7 +391,7 @@ async fn a_setup_ends_when_its_remote_disconnects() {
 #[tokio::test]
 async fn user_data_without_a_question_is_rejected() {
     let (driver, _) = driver().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let response = answer(&mut remote, json!({ "confirm": true })).await;
     assert_eq!(response["code"], 400);
     assert_eq!(response["msg_data"]["code"], "BAD_REQUEST");
@@ -425,7 +425,7 @@ async fn a_setup_started_over_waits_for_the_old_flow() {
     let for_flow = log.clone();
     let driver =
         Driver::start_with(|b| b.setup(move |ctx| lingering_flow(ctx, for_flow.clone()))).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote, "first").await;
     assert_eq!(setup_event(&mut remote).await["state"], "WAIT_USER_ACTION");
 
@@ -447,7 +447,7 @@ async fn a_setup_ends_after_the_timeout() {
             .setup_timeout(Duration::from_millis(200))
     })
     .await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote, "10.0.0.5").await;
     assert_eq!(setup_event(&mut remote).await["state"], "WAIT_USER_ACTION");
 
@@ -504,14 +504,14 @@ async fn linking_flow(
 
 /// A driver with the linking flow, its button and its log, and a Remote that has reported its
 /// API version.
-async fn linking(api: &str) -> (Driver, RemoteSimulator, Arc<Notify>, Log) {
+async fn linking(api: &str) -> (Driver, TestRemote, Arc<Notify>, Log) {
     let (button, log) = (Arc::new(Notify::new()), Log::default());
     let (for_flow, log_for_flow) = (button.clone(), log.clone());
     let driver = Driver::start_with(|b| {
         b.setup(move |ctx| linking_flow(ctx, for_flow.clone(), log_for_flow.clone()))
     })
     .await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .api_version(api)
         .connect()
         .await
@@ -655,7 +655,7 @@ async fn adding_flow(ctx: SetupContext) -> Result<(), SetupError> {
 #[tokio::test]
 async fn a_flow_adds_the_entities_it_set_up() {
     let driver = Driver::start_with(|b| b.setup(adding_flow)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     start(&mut remote, "10.0.0.5").await;
     assert_eq!(
         setup_event(&mut remote).await,
@@ -678,7 +678,7 @@ async fn a_flow_without_an_intro_page_is_not_used() {
         Ok::<(), SetupError>(())
     };
     let driver = Driver::start_from(common::metadata_without_intro(), |b| b.setup(flow)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     // The library makes no intro page up: the Remote sets the driver up without a setup.
     let response = remote.request("get_driver_metadata", None).await.unwrap();

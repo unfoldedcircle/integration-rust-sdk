@@ -278,6 +278,20 @@ pub trait DeviceSetup: Send + Sync + 'static {
         async { Ok(device) }
     }
 
+    /// Marks a configured device that needs the user, with the reason: a TV that rejected the
+    /// pairing and has to be paired again, for example. `None` for a device that is fine, the
+    /// default.
+    ///
+    /// The device page lists a marked device as `! <name> (<id>): <reason>`, in each language
+    /// of the reason, and preselects the first marked device for an own
+    /// [action for a device](MenuAction::for_device), such as "pair again". It reads what the
+    /// driver knows while it runs as well as the stored device. Without I/O: it is called
+    /// while the page is built.
+    fn attention(&self, device: &Self::Device) -> Option<Text> {
+        let _ = device;
+        None
+    }
+
     /// The driver's own entries in the field [`field_ids::ACTION`] of the menu, after those of the library
     /// and before `log_level`. One made with [`MenuAction::advanced`] is offered only in the
     /// advanced setup. An id of the library (`add`, `configure`, `remove`, `reset`, `backup`,
@@ -304,6 +318,25 @@ pub trait DeviceSetup: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<Self::Device>, SetupError>> + Send {
         let _ = (ui, action, device);
         async { Err(SetupError::not_supported()) }
+    }
+
+    /// Checks the devices of a backup before they replace the configured devices, for what the
+    /// library cannot know: a credential that does not load, or a value outside the range the
+    /// driver accepts. Called after the library's own checks (a list of devices, ids not empty
+    /// and given once) and only if the backup differs from the configured devices.
+    ///
+    /// An error of the kind [`InvalidInput`](super::SetupErrorKind::InvalidInput) shows the
+    /// restore page again with the message and the pasted text, and nothing is replaced. Name
+    /// the device and the problem, never a value: a backup can hold credentials. Any other
+    /// error ends the setup. Default: every backup is accepted.
+    ///
+    /// The call is dropped when the setup is aborted.
+    fn check_restore(
+        &self,
+        devices: &[Self::Device],
+    ) -> impl Future<Output = Result<(), SetupError>> + Send {
+        let _ = devices;
+        async { Ok(()) }
     }
 
     /// The device to store in place of a stored device with its id: after the settings pages
