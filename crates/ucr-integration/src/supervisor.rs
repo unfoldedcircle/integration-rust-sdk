@@ -213,6 +213,11 @@ impl RetryPolicy {
         Duration::from_secs_f64(delay * (1.0 - sample * self.jitter))
     }
 
+    /// The [`delay`](Self::delay) with a random `sample`, as the supervisor waits.
+    pub fn random_delay(&self, failed: u32) -> Duration {
+        self.delay(failed, jitter())
+    }
+
     /// Whether a connection that was up for `uptime` counts as stable.
     pub fn is_stable(&self, uptime: Duration) -> bool {
         uptime >= self.stable_after
@@ -390,7 +395,7 @@ impl Supervisor {
                     tokio::time::sleep_until(ended + self.policy.min_gap).await;
                     continue;
                 }
-                (false, failed) => Some(self.policy.delay(failed, jitter())),
+                (false, failed) => Some(self.policy.random_delay(failed)),
             };
             settled = DeviceConnection::Unreachable;
             if self.device.set_connection(settled).await.is_err() {
@@ -543,6 +548,16 @@ mod tests {
             .collect();
         assert_eq!(delays, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
         assert_eq!(policy.delay(u32::MAX, 0.0), policy.max());
+    }
+
+    #[test]
+    fn the_random_delay_is_within_the_jitter() {
+        let policy = RetryPolicy::default();
+        for _ in 0..100 {
+            let delay = policy.random_delay(3);
+            assert!(delay > Duration::from_millis(1600), "{delay:?}");
+            assert!(delay <= Duration::from_secs(2), "{delay:?}");
+        }
     }
 
     #[test]
