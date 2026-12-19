@@ -393,13 +393,13 @@ knows is offered every entity.
 A command handler runs in a unit test with `EntityHandle::for_test`, and `Entity::definition()` shows what a
 definition sends, see [Testing a driver](testing.md#a-command-handler-and-an-entity-definition).
 
-`RemoteSimulator` of the crate `ucr-integration-testing` plays the Remote: it subscribes, sends commands and returns
+`TestRemote` of the crate `ucr-integration-testing` plays the Remote: it subscribes, sends commands and returns
 the `entity_change` events the driver sends. From
 [`tests/entities.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/entities.rs),
 where `subscribe` is a helper of the test that sends `subscribe_events`:
 
 ```rust
-let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 subscribe(&mut remote, &[]).await;
 
 let update = RawUpdate::new().set("state", "ON").set("value", 21);
@@ -408,4 +408,4 @@ let event = remote.expect_event("entity_change").await.unwrap();
 assert_eq!(event["msg_data"]["attributes"], json!({ "value": 21 }));
 ```
 
-[Testing a driver](testing.md) shows how to start the driver for a test and what the simulator can do.
+[Testing a driver](testing.md) shows how to start the driver for a test and what the test client can do.

@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use ucr_integration::{DriverMetadata, Error, Integration, IntegrationBuilder, IntegrationHandle};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 pub const TOKEN: &str = "s3cret-token";
 
@@ -122,7 +122,7 @@ const QUIET: Duration = Duration::from_millis(50);
 
 /// Reads what the driver sends until nothing more arrives for a moment, such as the states it
 /// sends after a subscription.
-pub async fn drain(remote: &mut RemoteSimulator) -> Vec<Value> {
+pub async fn drain(remote: &mut TestRemote) -> Vec<Value> {
     let mut messages = Vec::new();
     while let Ok(message) = tokio::time::timeout(QUIET, remote.next_message()).await {
         messages.push(message.unwrap());
@@ -132,7 +132,7 @@ pub async fn drain(remote: &mut RemoteSimulator) -> Vec<Value> {
 
 /// Puts a Remote into standby. An event has no response, and a request would end the standby
 /// again, so the test waits a moment for the driver to handle it.
-pub async fn enter_standby(remote: &mut RemoteSimulator) {
+pub async fn enter_standby(remote: &mut TestRemote) {
     remote.send_event("enter_standby", None).await.unwrap();
     tokio::time::sleep(QUIET).await;
 }

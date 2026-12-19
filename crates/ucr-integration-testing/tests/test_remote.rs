@@ -1,4 +1,4 @@
-//! The simulator against a minimal stand-in for a driver.
+//! The test client against a minimal stand-in for a driver.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
-use ucr_integration_testing::{RemoteSimulator, SimulatorError};
+use ucr_integration_testing::{TestRemote, TestRemoteError};
 
 /// Accepts one connection and behaves like a very small driver: it sends `authentication`, asks
 /// for the version of the Remote, announces the answer in a `version_received` event, answers
@@ -53,9 +53,9 @@ async fn stand_in() -> SocketAddr {
 
 #[tokio::test]
 async fn requests_events_and_automatic_answers() {
-    let mut remote = RemoteSimulator::connect(stand_in().await).await.unwrap();
+    let mut remote = TestRemote::connect(stand_in().await).await.unwrap();
 
-    // The simulator answered `get_version` by itself.
+    // The test client answered `get_version` by itself.
     let event = remote.expect_event("version_received").await.unwrap();
     assert_eq!(event["msg_data"]["model"], "UCR3");
 
@@ -81,7 +81,7 @@ async fn requests_events_and_automatic_answers() {
 
 #[tokio::test]
 async fn manual_mode_returns_everything() {
-    let mut remote = RemoteSimulator::builder(stand_in().await)
+    let mut remote = TestRemote::builder(stand_in().await)
         .manual_authentication()
         .manual_answers()
         .timeout(Duration::from_millis(200))
@@ -96,11 +96,11 @@ async fn manual_mode_returns_everything() {
     assert_eq!(remote.next_message().await.unwrap()["msg"], "get_version");
     assert_eq!(
         remote.next_message().await,
-        Err(SimulatorError::Timeout("a message".into()))
+        Err(TestRemoteError::Timeout("a message".into()))
     );
     assert_eq!(
         remote.expect_event("never").await,
-        Err(SimulatorError::Timeout("the event `never`".into()))
+        Err(TestRemoteError::Timeout("the event `never`".into()))
     );
     remote.close().await;
 }
@@ -111,7 +111,7 @@ async fn nothing_listens() {
     let addr = listener.local_addr().unwrap();
     drop(listener);
     assert!(matches!(
-        RemoteSimulator::connect(addr).await,
-        Err(SimulatorError::Connection(_))
+        TestRemote::connect(addr).await,
+        Err(TestRemoteError::Connection(_))
     ));
 }

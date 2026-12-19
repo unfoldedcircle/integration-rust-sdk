@@ -12,7 +12,7 @@ use common::Driver;
 use serde_json::json;
 use ucr_integration::discovery::{AvahiBrowse, DiscoveryError, MdnsEvent, MdnsQuery};
 use ucr_integration::setup::{SetupContext, SetupError};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -140,7 +140,7 @@ async fn a_setup_flow_discovers_devices() {
     };
     let provider = avahi("avahi-browse-services");
     let driver = Driver::start_with(|builder| builder.mdns_discovery(provider).setup(flow)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let data = json!({ "setup_data": {} });
     let response = remote.request("setup_driver", Some(data)).await.unwrap();

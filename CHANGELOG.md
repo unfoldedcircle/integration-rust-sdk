@@ -14,6 +14,11 @@ _Changes in the next release_
 - `DeviceSetup::action_applies(&self, action, device)`: an own menu action for a device applies only to some of the
   configured devices. The device page lists only those, and the menu leaves the action out when it applies to none.
   The default is `true` (#194).
+- A command waits while its device connects: when the driver has reported a connection of the device before, the
+  device is not connected, and it is connecting while a Remote uses it or the command woke it, as a button press that
+  wakes a Remote from standby does. The handler gets the command once the device reports another state than
+  `Connecting`, or after `IntegrationBuilder::connect_wait`, 1.5 seconds by default; zero turns it off. A request that
+  ends a standby tells the driver of the wake before its command reaches the handler (#192).
 - Artwork downloads ask well-known media servers for the image at the size the library needs: built-in size rules for
   Plex transcode URLs, Jellyfin and Emby image URLs, the size suffix of Google's image servers and YouTube `sddefault`
   thumbnails, on by default. A driver adds its own with `ArtworkConfig::size_rule` (a `SizeRule` or a closure) and turns
@@ -38,6 +43,7 @@ _Changes in the next release_
   state machine: `default()` with the supervisor's numbers (`initial`, `max`, `min_gap`, `stable_after`, `jitter`),
   `delay(failed, sample)` and `is_stable(uptime)`, without I/O. The `Supervisor` uses it itself (#169). `delay` takes
   a `sample` outside `0.0..1.0` as the nearest end and a `NaN` as `0.0`, instead of panicking (#178).
+  `random_delay(failed)` is the delay with a random sample, as the supervisor waits (#191).
 - `DeviceSetup::check_restore(&self, devices)`: the driver checks the devices of a backup before a restore of the
   standard setup flow replaces the configured devices, such as a credential that does not load. A refused backup
   shows the restore page again with the driver's message and changes nothing (#167).
@@ -94,12 +100,12 @@ _Changes in the next release_
 - For the tests of a driver: the feature `testing` adds `setup::SetupScript`, a setup without a Remote whose pages are
   answered from a script and recorded (`ShownPage`). It gives the `SetupUi` for `pair` and `action`, the `Search` for
   `discover` (`search` for the normal path, `address_search` for the address page), and a `SetupContext` for an own
-  flow. `RemoteSimulator::start_setup` runs a whole setup through a
+  flow. `TestRemote::start_setup` runs a whole setup through a
   `SetupSession`: `next`, `expect_page`, `expect_result`, `answer`, `confirm`, `decline` and `abort`.
 - A cookbook as an mdbook (`docs/book`), published on GitHub Pages at
   <https://unfoldedcircle.github.io/integration-rust-sdk/>: a quick start, chapters on entities, devices and their
   connections, media players and voice assistants, the setup guide, the porting guide, testing a driver with a
-  `SetupScript` or `RemoteSimulator`, logging and debugging, and packaging and running a driver. The setup and porting guides moved from `docs/` into it.
+  `SetupScript` or `TestRemote`, logging and debugging, and packaging and running a driver. The setup and porting guides moved from `docs/` into it.
 - `SetupContext::wait_for` shows a confirmation page while the flow works and moves on by itself when the work is
   done. `Confirmation::error` shows a confirmation page again with an error. `Form::id` and `Confirmation::id` name a
   page in the log.
@@ -111,7 +117,7 @@ _Changes in the next release_
   how its questions are cancel safe, and when a late answer can still count for the next page.
 - A setup page, and the result of a setup, wait until 100 ms after the user's last answer for a Remote with core older
   than 0.88.2 and firmware older than 2.15.0, whose web configurator can miss a page that comes at once. The
-  simulator reports core `0.88.2` and firmware `2.15.0`, and `RemoteSimulatorBuilder::core_version` and `os_version`
+  simulator reports core `0.88.2` and firmware `2.15.0`, and `TestRemoteBuilder::core_version` and `os_version`
   set others.
 - A cargo-generate template for a new driver (`template/`), with `package.sh`, which builds the static aarch64 binary
   with cross and packs the archive that installs the driver on the Remote, and a GitHub workflow that attaches it to
@@ -123,7 +129,8 @@ _Changes in the next release_
   and `UC_LOG_LEVEL`, and its levels per target, such as `mdns_sd=trace`, apply in addition, also when the level
   changes. Span and field filters are not supported; a value that cannot be read is ignored with a warning.
 - The log output of `logging::init` lets the records of the mDNS crate `mdns_sd` through only from info, also when
-  the driver logs at debug or trace: below info it floods the log. `RUST_LOG` with a level for `mdns_sd` changes it.
+  the driver logs at debug or trace: below info it floods the log. Below a lower level, such as warn, it
+  logs at that level (#185). `RUST_LOG` with a level for `mdns_sd` changes it.
 - The examples `minimal`, `setup` and `switch` log at info by default, as the others do; `UC_LOG_LEVEL=debug` or
   `RUST_LOG` raises the level.
 - The menu of the advanced setup of `DeviceSetupFlow` offers `backup`, the configured devices as JSON text to copy, and
@@ -132,7 +139,7 @@ _Changes in the next release_
 - A guide for porting a driver from the Python or Node.js library (`docs/porting.md`), and the example `long_command`
   for a command that takes longer than its deadline. The handler traits say how a panic is handled, `DeviceHandle`
   that `Connecting` is optional, and the simulator how to test a timeout with Tokio's paused clock.
-- `RemoteSimulator::expect` is public, to wait for any message a test describes, and `expect_response` waits for the
+- `TestRemote::expect` is public, to wait for any message a test describes, and `expect_response` waits for the
   response to a request sent with `send_request`.
 - `Entity<Sensor>::with_custom_label` sets the label of the value in a sensor widget.
 - `VoiceSession::aborted()` waits until the session is aborted, as `SetupContext::aborted()` does for a setup.
@@ -271,12 +278,15 @@ _Changes in the next release_
   set up.
 - A setup ends after a setup timeout, if one is set, with the error `TIMEOUT` at the Remote; the flow is ended as on
   an abort. `IntegrationBuilder::setup_timeout` or `UC_SETUP_TIMEOUT` (seconds, `0` for none) sets it.
-- `ucr-integration-testing`: `RemoteSimulator`, a simulated Remote for testing a driver without a device.
-  `RemoteSimulatorBuilder::api_version` sets the API version it reports.
+- `ucr-integration-testing`: `TestRemote`, a simulated Remote for testing a driver without a device.
+  `TestRemoteBuilder::api_version` sets the API version it reports.
   `voice_begin`, `voice_data` and `voice_end` send the binary frames of a voice command.
 
 ### Changed
 
+- `ucr-integration-testing`: `RemoteSimulator` is now `TestRemote`, `RemoteSimulatorBuilder` is `TestRemoteBuilder` and
+  `SimulatorError` is `TestRemoteError`. It is a scripted test client in the Remote's place, not the Core Simulator,
+  and does not reproduce the Remote's timing. The old names stay as deprecated aliases for a release (#182).
 - The note of the backup page of the standard setup flow (`setup.devices.backup.note`) says, in every language, that
   the text can contain credentials, such as passwords or pairing keys, and is to be kept private (#168).
 - The journal priorities of `logging::init` are one higher from info on: info is 5 (notice), debug and trace 6
@@ -388,7 +398,8 @@ _Changes in the next release_
   simple command names, and numbers that are not finite. An update leaves out a number that is not finite, with a
   warning, instead of sending `null`. IR emitter ports have ids of 1 to 32 and names of 1 to 50 characters; a voice
   assistant has 1 or 2 channels, a sample rate of the Integration API and profile names of 1 to 50 characters. A
-  simple command name has up to 60 characters; one over the 20 the Integration API states is taken with a warning.
+  simple command name has up to 60 characters; one over the 20 the Integration API states is taken with a warning,
+  one per entity with its id, logged again only when the entity's long names change (#184).
 - A setup page is sent even with a number or an image it cannot carry: the value is left out or limited, with a
   warning; a number value that cannot be sent is 0, or the nearest limit when 0 is out of the range. A mDNS TXT value over 255 bytes is cut instead of stopping the advertisement.
 - `driver_version.name` is the name of the driver (in English, or else another language), not its id.

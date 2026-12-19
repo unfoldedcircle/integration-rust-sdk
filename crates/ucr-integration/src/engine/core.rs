@@ -157,6 +157,11 @@ pub(crate) enum Effect {
     StartHoldTimer { lane: String, generation: u64 },
     /// End the hold `hold`: its release goes to the handler, after the `Hold` if that ran.
     EndHold { hold: u64, reason: ReleaseReason },
+    /// The driver reported the connection of a device, also the same one again.
+    Connection {
+        device: String,
+        connection: DeviceConnection,
+    },
     /// Tell the driver how a device is used, in one step: whether it is wanted now, if that
     /// changed, and whether a Remote started to use it.
     Use {
@@ -232,6 +237,9 @@ pub(crate) struct Dispatch {
     pub(crate) params: Map<String, Value>,
     /// The start of a hold: the handler gets a `Hold` of the command.
     pub(crate) hold: Option<HoldStart>,
+    /// The device whose connection is being made: the handler is called once it reports a
+    /// state other than `Connecting`, or after the wait limit.
+    pub(crate) connecting: Option<String>,
 }
 
 /// The start of a hold, in a [`Dispatch`].
@@ -418,6 +426,8 @@ struct DeviceRecord {
     /// Which device of this id it is: a handle of a removed one has another.
     instance: Instance,
     connection: DeviceConnection,
+    /// Whether the driver reported a connection: before, `connection` is only the start value.
+    reported: bool,
     /// Whether Remotes see the entities as unavailable, see
     /// [`DeviceConnection::hides_entities`].
     hidden: bool,
@@ -562,6 +572,7 @@ impl Core {
         let device = DeviceRecord {
             instance,
             connection: DeviceConnection::Disconnected,
+            reported: false,
             hidden: false,
             entities: BTreeSet::new(),
             wanted: false,
@@ -1322,6 +1333,11 @@ impl Core {
         let Some(device) = self.devices.get_mut(id) else {
             return;
         };
+        device.reported = true;
+        effects.push(Effect::Connection {
+            device: id.to_owned(),
+            connection,
+        });
         let before = std::mem::replace(&mut device.connection, connection);
         if before == connection {
             return;
@@ -1359,6 +1375,32 @@ impl Core {
             session.missed_changes.remove(id);
         }
         self.announce(id, &record.def.entity_type, effects);
+    }
+
+    /// The device of a command if its connection is being made, so that the command waits:
+    /// the driver has reported a connection, it is not connected, and it is connecting while a
+    /// Remote uses it, or the request woke it. A request that ended a standby tells the driver
+    /// of the wake here, before the command is dispatched.
+    fn connecting(
+        &mut self,
+        device: &str,
+        ended_standby: bool,
+        effects: &mut Vec<Effect>,
+    ) -> Option<String> {
+        let mut woken = false;
+        if ended_standby {
+            let start = effects.len();
+            self.refresh_wanted(effects);
+            woken = effects[start..].iter().any(|effect| {
+                matches!(effect, Effect::Use { device: used, woken: true, .. } if used == device)
+            });
+        }
+        let record = self.devices.get(device)?;
+        let connecting = record.wanted && record.connection == DeviceConnection::Connecting;
+        let waits = record.reported
+            && record.connection != DeviceConnection::Connected
+            && (connecting || woken);
+        waits.then(|| device.to_owned())
     }
 
     /// Tells the driver for which devices it changed whether a Remote uses them, and which
@@ -1486,6 +1528,7 @@ impl Core {
     ) {
         // A Remote should not send requests in standby. If it does, it is awake: a safety net
         // for a missing `exit_standby`, logged to see how often it happens.
+        let mut ended_standby = false;
         if let Some(session) = self.sessions.get_mut(&conn)
             && msg != AUTH
             && session.authenticated
@@ -1497,6 +1540,7 @@ impl Core {
                 session.missed_changes.clear();
             }
             self.end_standby(conn, effects);
+            ended_standby = true;
         }
         let Some(session) = self.sessions.get_mut(&conn) else {
             return;
@@ -1638,7 +1682,7 @@ impl Core {
                 send(outgoing::entity_states(id, &states));
             }
             Ok(R2Request::EntityCommand) => {
-                let Some(command) = wire::data::<wire::EntityCommand>(data) else {
+                let Some(mut command) = wire::data::<wire::EntityCommand>(data) else {
                     return send(bad_request());
                 };
                 let Some(record) = self.entities.get(&command.entity_id) else {
@@ -1654,18 +1698,24 @@ impl Core {
                     let (entity, cmd_id) = (command.entity_id, command.cmd_id);
                     return self.voice_start(conn, id, entity, &cmd_id, &params, effects);
                 }
-                let lane = lane_of(&command.entity_id, record.device.as_deref());
                 let press_and_hold = record.def.entity_type == EntityType::Remote.as_ref()
                     && (record.def.features.iter())
                         .any(|feature| feature == IntgRemoteFeature::StopSend.as_ref());
-                let params = command.params.clone().unwrap_or_default();
-                if press_and_hold
-                    && self.press_and_hold(conn, id, &lane, &command, &params, effects)
-                {
-                    return;
+                let device = record.device.clone();
+                let mut params = command.params.take().unwrap_or_default();
+                let mut connecting = device
+                    .as_deref()
+                    .and_then(|device| self.connecting(device, ended_standby, effects));
+                // Without press-and-hold and without a hold, the lane plays no part here.
+                if press_and_hold || !self.holds.is_empty() {
+                    let lane = lane_of(&command.entity_id, device.as_deref());
+                    let hold_input = (&command, &mut params, &mut connecting);
+                    if press_and_hold && self.press_and_hold(conn, id, &lane, hold_input, effects) {
+                        return;
+                    }
+                    // A hold owns its lane: any other command ends it first.
+                    self.end_hold(&lane, ReleaseReason::Replaced, effects);
                 }
-                // A hold owns its lane: any other command ends it first.
-                self.end_hold(&lane, ReleaseReason::Replaced, effects);
                 effects.push(Effect::Dispatch(Dispatch {
                     conn,
                     req_id: id,
@@ -1673,6 +1723,7 @@ impl Core {
                     cmd_id: command.cmd_id,
                     params,
                     hold: None,
+                    connecting,
                 }));
             }
             Ok(request @ (R2Request::BrowseMedia | R2Request::SearchMedia)) => {
@@ -1807,14 +1858,18 @@ impl Core {
 
     /// Handles a command for a remote entity with press-and-hold, if it is part of a hold:
     /// the start of a hold, a keep-alive, or `stop_send` while the entity holds a button.
-    /// Returns `false` for any other command, which then ends the hold of the lane.
+    /// Returns `false` for any other command, which then ends the hold of the lane. It takes
+    /// `params` only when it starts a hold.
     fn press_and_hold(
         &mut self,
         conn: ConnId,
         req_id: u32,
         lane: &str,
-        command: &wire::EntityCommand,
-        params: &Map<String, Value>,
+        (command, params, connecting): (
+            &wire::EntityCommand,
+            &mut Map<String, Value>,
+            &mut Option<String>,
+        ),
         effects: &mut Vec<Effect>,
     ) -> bool {
         let ok = |effects: &mut Vec<Effect>| {
@@ -1875,11 +1930,12 @@ impl Core {
             req_id,
             entity_id: entity_id.clone(),
             cmd_id: command.cmd_id.clone(),
-            params: params.clone(),
+            params: std::mem::take(params),
             hold: Some(HoldStart {
                 id: hold.id,
                 command: hold.command.clone(),
             }),
+            connecting: connecting.take(),
         }));
         effects.push(timer);
         self.holds.insert(lane.to_owned(), hold);
@@ -2075,6 +2131,9 @@ mod tests {
                 }
                 Effect::Close { conn, code } => json!({ "close": conn, "code": code }),
                 Effect::StartAuthTimer { conn } => json!({ "auth_timer": conn }),
+                Effect::Connection { device, connection } => {
+                    json!({ "connection": device, "state": format!("{connection:?}") })
+                }
                 Effect::Use {
                     device,
                     wanted,
@@ -2142,6 +2201,9 @@ mod tests {
                     });
                     if let Some(hold) = &dispatch.hold {
                         s["hold"] = json!({ "id": hold.id, "command": hold.command });
+                    }
+                    if let Some(device) = &dispatch.connecting {
+                        s["connecting"] = json!(device);
                     }
                     s
                 }
@@ -3456,13 +3518,16 @@ mod tests {
         .unwrap()
     }
 
+    /// The effects of a connection report, without its `Connection` effect.
     fn connection(core: &mut Core, device: &str, connection: DeviceConnection) -> Vec<Effect> {
         let device = device.to_owned();
-        core.handle(Input::SetConnection {
+        let effects = core.handle(Input::SetConnection {
             device,
             instance: T,
             connection,
-        })
+        });
+        let reported = |effect: &Effect| matches!(effect, Effect::Connection { .. });
+        effects.into_iter().filter(|e| !reported(e)).collect()
     }
 
     /// The states in the `entity_states` response for Remote 1, by entity id.
@@ -3764,6 +3829,70 @@ mod tests {
         // The connection of the device does not matter.
         core.handle(request(1, 4, "subscribe_events", ids(&["x1"])));
         assert!(wanted(&connection(&mut core, "x", Unreachable)).is_empty());
+    }
+
+    #[test]
+    fn a_command_waits_while_its_device_connects() {
+        let mut core = core_with(&[1]);
+        core.add_device("x".into(), T).unwrap();
+        add_to(&mut core, "x", Switch::entity("x1", "X1"));
+        add(&mut core, Switch::entity("solo", "Solo"));
+        let on = |core: &mut Core, entity: &str, req_id| {
+            let command = json!({ "entity_id": entity, "cmd_id": "on" });
+            summary(&core.handle(request(1, req_id, "entity_command", Some(command))))
+        };
+        let subscribe = json!({ "entity_ids": ["x1"] });
+        core.handle(request(1, 1, "subscribe_events", Some(subscribe)));
+
+        // The driver never reported a connection: no wait.
+        assert_eq!(on(&mut core, "x1", 2)[0].get("connecting"), None);
+        // Connecting while used: the command waits.
+        connection(&mut core, "x", DeviceConnection::Connecting);
+        assert_eq!(on(&mut core, "x1", 3)[0]["connecting"], "x");
+        // Connected, unreachable or disconnected: no wait; an entity without a device neither.
+        for state in [Connected, Unreachable, Disconnected] {
+            connection(&mut core, "x", state);
+            assert_eq!(
+                on(&mut core, "x1", 4)[0].get("connecting"),
+                None,
+                "{state:?}"
+            );
+        }
+        assert_eq!(on(&mut core, "solo", 5)[0].get("connecting"), None);
+
+        // A command that ends the standby wakes the device first, then waits for it, also
+        // with the stale state from before the standby.
+        core.handle(event(1, "enter_standby"));
+        let effects = on(&mut core, "x1", 6);
+        let at = |key: &str| effects.iter().position(|e| e.get(key).is_some());
+        assert!(at("woken") < at("dispatch"), "{effects:?}");
+        assert_eq!(effects[at("dispatch").unwrap()]["connecting"], "x");
+        // Connected in standby, as a driver that keeps the connection: no wait.
+        core.handle(event(1, "enter_standby"));
+        connection(&mut core, "x", Connected);
+        let effects = on(&mut core, "x1", 7);
+        let dispatch = effects
+            .iter()
+            .find(|e| e.get("dispatch").is_some())
+            .unwrap();
+        assert_eq!(dispatch.get("connecting"), None, "{effects:?}");
+    }
+
+    #[test]
+    fn each_connection_report_is_an_effect() {
+        let mut core = core_with(&[1]);
+        core.add_device("x".into(), T).unwrap();
+        let report = |core: &mut Core, connection| {
+            summary(&core.handle(Input::SetConnection {
+                device: "x".into(),
+                instance: T,
+                connection,
+            }))
+        };
+        let reported = json!({ "connection": "x", "state": "Connecting" });
+        assert_eq!(report(&mut core, Connecting), std::slice::from_ref(&reported));
+        // The same state again is a report as well.
+        assert_eq!(report(&mut core, Connecting), [reported]);
     }
 
     #[test]

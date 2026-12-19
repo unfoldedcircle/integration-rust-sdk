@@ -7,13 +7,13 @@ use std::time::Duration;
 use common::Driver;
 use serde_json::json;
 use ucr_integration::{DeviceState, INTEGRATION_API_VERSION};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(100);
 
-async fn connected() -> (Driver, RemoteSimulator) {
+async fn connected() -> (Driver, TestRemote) {
     let driver = Driver::start().await;
-    let remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let remote = TestRemote::connect(driver.addr).await.unwrap();
     (driver, remote)
 }
 
@@ -164,8 +164,8 @@ async fn the_device_state_is_reported_on_request_and_on_connect() {
 #[tokio::test]
 async fn a_device_state_change_is_broadcast_once() {
     let driver = Driver::start().await;
-    let mut first = RemoteSimulator::connect(driver.addr).await.unwrap();
-    let mut second = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut first = TestRemote::connect(driver.addr).await.unwrap();
+    let mut second = TestRemote::connect(driver.addr).await.unwrap();
 
     driver
         .handle
@@ -189,8 +189,8 @@ async fn a_device_state_change_is_broadcast_once() {
 #[tokio::test]
 async fn a_remote_in_standby_receives_no_events() {
     let driver = Driver::start().await;
-    let mut sleeping = RemoteSimulator::connect(driver.addr).await.unwrap();
-    let mut awake = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut sleeping = TestRemote::connect(driver.addr).await.unwrap();
+    let mut awake = TestRemote::connect(driver.addr).await.unwrap();
 
     common::enter_standby(&mut sleeping).await;
 
@@ -211,7 +211,7 @@ async fn a_remote_in_standby_receives_no_events() {
 #[tokio::test]
 async fn the_driver_asks_the_remote_what_it_supports() {
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .manual_answers()
         .connect()
         .await

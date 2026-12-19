@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::Driver;
 use ucr_integration::{DeviceState, Error, Integration};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const PING: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_millis(200);
@@ -14,8 +14,8 @@ const IDLE: Duration = Duration::from_millis(200);
 #[tokio::test]
 async fn two_remotes_are_served_independently() {
     let driver = Driver::start().await;
-    let first = RemoteSimulator::connect(driver.addr).await.unwrap();
-    let mut second = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let first = TestRemote::connect(driver.addr).await.unwrap();
+    let mut second = TestRemote::connect(driver.addr).await.unwrap();
 
     let response = second.request("get_driver_version", None).await.unwrap();
     assert_eq!(response["msg"], "driver_version");
@@ -40,9 +40,9 @@ async fn an_address_in_use_is_reported() {
 #[tokio::test]
 async fn a_remote_that_stops_responding_is_disconnected() {
     let driver = Driver::start_with(|builder| builder.heartbeat(PING, IDLE)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
-    // The simulator answers pings only while it reads.
+    // The test client answers pings only while it reads.
     tokio::time::sleep(IDLE * 3).await;
     assert_eq!(remote.expect_close().await, Ok(Some(1001)));
 }
@@ -52,7 +52,7 @@ async fn an_idle_connection_is_closed_when_the_timeout_is_over() {
     // The timeout ends between two pings: the close comes when it ends, not at the next ping.
     let (ping, idle) = (Duration::from_millis(300), Duration::from_millis(400));
     let driver = Driver::start_with(|builder| builder.heartbeat(ping, idle)).await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .timeout(Duration::from_millis(100))
         .connect()
         .await
@@ -67,7 +67,7 @@ async fn an_idle_connection_is_closed_when_the_timeout_is_over() {
 #[tokio::test]
 async fn a_quiet_remote_that_answers_pings_stays_connected() {
     let driver = Driver::start_with(|builder| builder.heartbeat(PING, IDLE)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     remote.expect_silence(IDLE * 3).await.unwrap();
     let response = remote.request("get_driver_version", None).await.unwrap();
@@ -77,8 +77,8 @@ async fn a_quiet_remote_that_answers_pings_stays_connected() {
 #[tokio::test]
 async fn an_oversized_message_closes_only_that_connection() {
     let driver = Driver::start_with(|builder| builder.max_message_size(1024)).await;
-    let mut sender = RemoteSimulator::connect(driver.addr).await.unwrap();
-    let mut other = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut sender = TestRemote::connect(driver.addr).await.unwrap();
+    let mut other = TestRemote::connect(driver.addr).await.unwrap();
 
     let message = format!(r#"{{"kind":"event","msg":"{}"}}"#, "x".repeat(2000));
     sender.send_text(&message).await.unwrap();
@@ -91,11 +91,11 @@ async fn an_oversized_message_closes_only_that_connection() {
 #[tokio::test]
 async fn connections_over_the_limit_are_refused() {
     let driver = Driver::start_with(|builder| builder.max_connections(2)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     // A connection that never completes its handshake takes a place as well.
     let pending = tokio::net::TcpStream::connect(driver.addr).await.unwrap();
 
-    assert!(RemoteSimulator::connect(driver.addr).await.is_err());
+    assert!(TestRemote::connect(driver.addr).await.is_err());
     // The connections that are open are still served.
     let response = remote.request("get_driver_version", None).await.unwrap();
     assert_eq!(response["code"], 200);
@@ -104,7 +104,7 @@ async fn connections_over_the_limit_are_refused() {
     drop(pending);
     let next = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(remote) = RemoteSimulator::connect(driver.addr).await {
+            if let Ok(remote) = TestRemote::connect(driver.addr).await {
                 break remote;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -119,7 +119,7 @@ async fn connections_over_the_limit_are_refused() {
 async fn shutdown_closes_connections_with_1001() {
     let driver = Driver::start().await;
     let handle = driver.handle.clone();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let (closed, result) = tokio::join!(remote.expect_close(), driver.shutdown());
     assert_eq!(closed, Ok(Some(1001)));
@@ -140,7 +140,7 @@ async fn dropping_the_run_call_stops_the_driver() {
         .unwrap();
     let addr = integration.local_addr();
     let run = tokio::spawn(integration.run());
-    let mut remote = RemoteSimulator::connect(addr).await.unwrap();
+    let mut remote = TestRemote::connect(addr).await.unwrap();
 
     run.abort();
     assert_eq!(remote.expect_close().await, Ok(Some(1001)));

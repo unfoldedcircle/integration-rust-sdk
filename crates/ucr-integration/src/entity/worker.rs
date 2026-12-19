@@ -14,16 +14,16 @@ use std::time::Duration;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use serde_json::{Map, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
 use uc_api::intg::IntgRemoteCommand;
 
 use super::{CommandError, CommandHandler, EntityHandle, EntityKind, ReleaseReason};
-use crate::Error;
 use crate::engine::Command;
 use crate::engine::core::{ConnId, Input};
+use crate::{DeviceConnection, Error};
 
 /// How many commands may wait in one lane.
 pub(crate) const JOB_QUEUE: usize = 32;
@@ -50,6 +50,32 @@ pub(crate) struct Job {
     /// The start of a hold: the handler gets a `Hold` of this command instead of the command
     /// of `cmd_id`, and the lane gives it the `Release` when the ticket ends.
     pub(crate) hold: Option<HeldJob>,
+    /// The connection of the device is being made: the handler is called after it.
+    pub(crate) connecting: Option<ConnectWait>,
+}
+
+/// The wait of a command for the connection of its device, in a [`Job`].
+#[derive(Debug)]
+pub(crate) struct ConnectWait {
+    /// The connection the driver reports, changed at each report after the dispatch.
+    pub(crate) connection: watch::Receiver<DeviceConnection>,
+    /// When the command stops waiting.
+    pub(crate) until: Instant,
+}
+
+impl ConnectWait {
+    /// Waits for a report that is not `Connecting`, at most until the limit or `due`. Returns
+    /// when the device is removed as well.
+    async fn done(mut self, due: Instant) {
+        let reported = async {
+            while self.connection.changed().await.is_ok() {
+                if *self.connection.borrow_and_update() != DeviceConnection::Connecting {
+                    break;
+                }
+            }
+        };
+        let _ = tokio::time::timeout_at(self.until.min(due), reported).await;
+    }
 }
 
 /// The start of a hold, in a [`Job`].
@@ -355,8 +381,20 @@ async fn run(
             params,
             arrived,
             hold,
+            connecting,
         } = job;
         let due = arrived + deadline;
+        if let Some(wait) = connecting {
+            let start = Instant::now();
+            control.drive(wait.done(due)).await;
+            let waited = start.elapsed();
+            debug!(
+                entity = entity_id,
+                cmd_id,
+                ?waited,
+                "the command waited for the connection of its device"
+            );
+        }
         let result = match control.handlers.entries.get(&key).cloned() {
             // The hold ended while it waited: the device is never told to hold the key, and
             // nothing follows. The request was a held button, not a command that failed.
@@ -533,6 +571,7 @@ mod tests {
                 cmd_id: cmd_id.to_owned(),
                 params: Map::new(),
                 arrived: Instant::now(),
+                connecting: None,
                 hold: None,
             }
         }
@@ -570,6 +609,44 @@ mod tests {
             assert_eq!(lane.result().await, (req_id, Ok(())));
         }
         assert_eq!(*lane.handled.lock().unwrap(), ["a", "b", "a"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_waits_for_the_connection_of_its_device() {
+        let mut lane = Fixture::start().await;
+        let connection = watch::Sender::new(DeviceConnection::Connecting);
+        let waiting = |lane: &mut Fixture, limit: u64| {
+            let mut job = lane.job("a", "on");
+            job.connecting = Some(ConnectWait {
+                connection: connection.subscribe(),
+                until: Instant::now() + Duration::from_millis(limit),
+            });
+            job
+        };
+        let handled = |lane: &Fixture| lane.handled.lock().unwrap().clone();
+
+        // The device connects: the command runs then, the next one of the lane after it.
+        let job = waiting(&mut lane, 50);
+        let first = job.req_id;
+        lane.jobs.send(job).await.unwrap();
+        let second = lane.send("b", "on").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        connection.send_replace(DeviceConnection::Connecting);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(handled(&lane).is_empty());
+        connection.send_replace(DeviceConnection::Connected);
+        assert_eq!(lane.result().await, (first, Ok(())));
+        assert_eq!(lane.result().await, (second, Ok(())));
+        assert_eq!(handled(&lane), ["a", "b"]);
+
+        // It stays connecting: the command runs at the limit.
+        let job = waiting(&mut lane, 30);
+        let req_id = job.req_id;
+        let start = Instant::now();
+        lane.jobs.send(job).await.unwrap();
+        assert_eq!(lane.result().await, (req_id, Ok(())));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        assert!(start.elapsed() < DEADLINE);
     }
 
     /// What is logged on this thread, where the test and the lane run, while the guard lives.
@@ -774,6 +851,7 @@ mod tests {
             cmd_id: "on".to_owned(),
             params: Map::new(),
             arrived: Instant::now(),
+            connecting: None,
             hold: None,
         };
         jobs.send(job).await.unwrap();
@@ -848,6 +926,7 @@ mod tests {
                     cmd_id: "send_cmd".into(),
                     params,
                     arrived: Instant::now(),
+                    connecting: None,
                     hold: hold.map(|ticket| HeldJob {
                         command: command.into(),
                         ticket: ticket.clone(),

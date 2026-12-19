@@ -210,9 +210,9 @@ handler called.
 When the Remote that started a session sends `voice_start` for the same entity again, the running session is aborted
 without events, a warning is logged, and the new session starts.
 
-## Testing with the simulator
+## Testing with the test client
 
-`RemoteSimulator` of `ucr-integration-testing` plays the Remote, see [Testing a driver](testing.md). A voice session is
+`TestRemote` of `ucr-integration-testing` plays the Remote, see [Testing a driver](testing.md). A voice session is
 a `voice_start` command, and then the audio as binary messages:
 
 | Call | Sends |
