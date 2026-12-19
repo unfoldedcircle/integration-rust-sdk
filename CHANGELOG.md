@@ -120,7 +120,8 @@ _Changes in the next release_
   and `UC_LOG_LEVEL`, and its levels per target, such as `mdns_sd=trace`, apply in addition, also when the level
   changes. Span and field filters are not supported; a value that cannot be read is ignored with a warning.
 - The log output of `logging::init` lets the records of the mDNS crate `mdns_sd` through only from info, also when
-  the driver logs at debug or trace: below info it floods the log. `RUST_LOG` with a level for `mdns_sd` changes it.
+  the driver logs at debug or trace: below info it floods the log. Below a lower level, such as warn, it
+  logs at that level (#185). `RUST_LOG` with a level for `mdns_sd` changes it.
 - The examples `minimal`, `setup` and `switch` log at info by default, as the others do; `UC_LOG_LEVEL=debug` or
   `RUST_LOG` raises the level.
 - The menu of the advanced setup of `DeviceSetupFlow` offers `backup`, the configured devices as JSON text to copy, and

@@ -28,7 +28,8 @@
 //! ```
 //!
 //! The mDNS crate `mdns_sd` logs at most at info, also when the driver logs at debug or trace:
-//! below info it floods the output. `RUST_LOG` with a level for `mdns_sd` changes that.
+//! below info it floods the output. Below a lower level, such as warn, it logs at that level.
+//! `RUST_LOG` with a level for `mdns_sd` changes that.
 
 use std::fmt;
 use std::io::IsTerminal;
@@ -58,7 +59,8 @@ const FILTER_VARIABLE: &str = "RUST_LOG";
 const LEVEL_FILE: &str = "log_level.json";
 /// Set by systemd for a service whose output goes to the journal.
 const JOURNAL_VARIABLE: &str = "JOURNAL_STREAM";
-/// Targets that flood the output below a level, with that level, unless `RUST_LOG` names them.
+/// Targets that flood the output below a level, with that level as their most detailed one,
+/// unless a filter names them: below a lower default level they log at the default level.
 const QUIET_TARGETS: [(&str, Level); 1] = [("mdns_sd", Level::Info)];
 
 /// How much is logged: the level and everything more severe.
@@ -254,9 +256,15 @@ impl Filter {
         }
     }
 
-    /// The filter of the output.
+    /// The filter of the output, with the built-in levels of the quiet targets it does not name:
+    /// at most their level, and not above the default level.
     fn targets(&self) -> Targets {
-        let targets = Targets::new().with_targets(self.targets.clone());
+        let default = self.default.unwrap_or(LevelFilter::OFF);
+        let quiet = QUIET_TARGETS
+            .into_iter()
+            .filter(|(target, _)| !self.targets.iter().any(|(named, _)| named == target))
+            .map(|(target, level)| (target.to_owned(), level.filter().min(default)));
+        let targets = Targets::new().with_targets(self.targets.iter().cloned().chain(quiet));
         match self.default {
             Some(default) => targets.with_default(default),
             None => targets,
@@ -650,7 +658,8 @@ impl LogHandle {
 /// `RUST_LOG` takes precedence: its level, such as `debug` in `RUST_LOG=debug,mdns_sd=trace`, is
 /// the default, and its levels per target, such as `mdns_sd=trace`, apply in addition, also when
 /// the level changes. Without a level for it in `RUST_LOG`, `mdns_sd` logs at most at info,
-/// whatever the level of the driver: below it floods the output. It is read in the form of [`Targets`]: a level, and `target=level`
+/// whatever the level of the driver: below it floods the output. Below a lower level, such as
+/// warn, it logs at that level. It is read in the form of [`Targets`]: a level, and `target=level`
 /// entries, separated by commas; the span and field filters of `EnvFilter` are not supported.
 /// Empty entries are left out, and an empty `RUST_LOG` counts as not set. A value that cannot be
 /// read, such as an unknown level, is ignored with a warning.
@@ -741,14 +750,12 @@ fn parse_filter(value: &str) -> Option<Result<Targets, ParseError>> {
 }
 
 /// The levels without a filter of the driver, and the default level: that of `targets` if it
-/// has one, else `level`. The levels of `targets` are laid over the built-in ones.
+/// has one, else `level`. The levels of `targets` are laid over `level`; the built-in levels of
+/// the quiet targets are added for the output.
 fn filter(level: Level, targets: &Targets) -> (Filter, Level) {
-    let quiet = QUIET_TARGETS
-        .into_iter()
-        .map(|(target, level)| (target.to_owned(), level.filter()));
     let built_in = Filter {
         default: Some(level.filter()),
-        targets: quiet.collect(),
+        targets: Vec::new(),
     };
     let base = built_in.merged(&Filter::of(targets));
     let default = base.level().unwrap_or(level);
@@ -1276,6 +1283,28 @@ mod tests {
         });
         let lines = output.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
+
+        // Never above the default level (#185).
+        let output = Output::default();
+        let (output_of, log) = subscriber(Level::Warn, Targets::new(), true, false, output.clone());
+        tracing::subscriber::with_default(output_of, || {
+            info!(target: "mdns_sd::service_daemon", "hidden");
+            warn!(target: "mdns_sd::service_daemon", "shown");
+            log.set_level(Level::Error);
+            warn!(target: "mdns_sd", "hidden");
+            log.set_filter(&"warn,my_driver=debug".parse().unwrap());
+            info!(target: "mdns_sd", "hidden");
+            log.set_level(Level::Debug);
+            info!(target: "mdns_sd", "shown");
+        });
+        let lines = output.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let targets: Targets = "warn".parse().unwrap();
+        let (output_of, _log) = subscriber(Level::Debug, targets, true, false, output.clone());
+        tracing::subscriber::with_default(output_of, || {
+            info!(target: "mdns_sd", "hidden");
+        });
+        assert_eq!(output.lines().len(), 2);
 
         // RUST_LOG names it.
         let output = Output::default();
