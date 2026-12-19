@@ -16,6 +16,12 @@ _Changes in the next release_
   a restart, in `kept` in the cache directory, within `ArtworkConfig::kept_size_mb` (10 by default). A source with the
   key finds it. `ArtworkStore::remove(key)` removes the image of one key, kept or cached, and `clear` removes the kept
   images of its scope as well (#193).
+- `DeviceSetup::action_applies(&self, action, device)`: an own menu action for a device applies only to some of the
+  configured devices. The device page lists only those, and the menu leaves the action out when it applies to none.
+  The default is `true` (#194).
+- `DeviceStore::settled()` waits until each follower of the list (`changes()`) has applied it: has asked for its next
+  change, and there was none. The standard setup flow waits for it, at most 5 seconds, before it ends a setup that
+  changed the list, so that a Remote that asks for the entities when the setup ends finds those of a new device (#183).
 - A command waits while its device connects: when the driver has reported a connection of the device before, the
   device is not connected, and it is connecting while a Remote uses it or the command woke it, as a button press that
   wakes a Remote from standby does. The handler gets the command once the device reports another state than
