@@ -23,14 +23,14 @@ use uc_api::ws::WsMessage;
 use self::core::{ConnId, Core, Dispatch, Effect, Input, Instance};
 use crate::device::Use;
 use crate::discovery::Discovery;
-use crate::entity::worker::{HeldJob, HoldTicket, Job};
+use crate::entity::worker::{ConnectWait, HeldJob, HoldTicket, Job};
 use crate::entity::{CommandError, ReleaseReason};
 use crate::media::{self, ErasedBrowser};
 use crate::protocol::entity::EntityDef;
 use crate::protocol::outgoing;
 use crate::setup::{self, ErasedFlow, FlowLink};
 use crate::voice::{self, AudioItem, ErasedVoiceHandler, VoiceError, VoiceLink};
-use crate::{Error, IntegrationHandle};
+use crate::{DeviceConnection, Error, IntegrationHandle};
 
 /// How many commands may wait for the engine. Senders wait when the queue is full.
 pub(crate) const COMMAND_QUEUE: usize = 256;
@@ -193,6 +193,10 @@ struct Workers {
     holds: HashMap<u64, HoldTicket>,
     /// The holds that ended and may not be released yet.
     ending: Vec<HoldTicket>,
+    /// How long a command waits for the connection of its device; zero for not at all.
+    connect_wait: Duration,
+    /// The connection each device reported last, by device id, changed at each report.
+    connections: HashMap<String, watch::Sender<DeviceConnection>>,
 }
 
 impl Workers {
@@ -218,6 +222,14 @@ impl Workers {
             settle(&ticket);
             return Err((conn, req_id, not_found(&dispatch.entity_id)));
         };
+        let now = tokio::time::Instant::now();
+        let connecting = (dispatch.connecting)
+            .filter(|_| !self.connect_wait.is_zero())
+            .and_then(|device| self.connections.get(&device))
+            .map(|connection| ConnectWait {
+                connection: connection.subscribe(),
+                until: now + self.connect_wait,
+            });
         let hold = dispatch.hold.zip(ticket.clone());
         let hold = hold.map(|(hold, ticket)| HeldJob {
             command: hold.command,
@@ -230,8 +242,9 @@ impl Workers {
             entity_id: dispatch.entity_id,
             cmd_id: dispatch.cmd_id,
             params: dispatch.params,
-            arrived: tokio::time::Instant::now(),
+            arrived: now,
             hold,
+            connecting,
         }) {
             Ok(()) => return Ok(()),
             Err(TrySendError::Full(job)) => {
@@ -272,7 +285,7 @@ impl Workers {
 /// `sender` is the engine's own queue, for the timers and setup flows it starts. `flow` is the
 /// setup flow of the driver, if it has one, with the setup timeout, `discovery` what it
 /// discovers devices with, and `artwork` the store that is told which artwork is in use.
-#[cfg_attr(feature = "artwork", allow(clippy::too_many_arguments))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     mut core: Core,
     mut commands: mpsc::Receiver<Command>,
@@ -280,6 +293,7 @@ pub(crate) async fn run(
     flow: Option<(ErasedFlow, Option<Duration>)>,
     discovery: Discovery,
     command_timeout: Duration,
+    connect_wait: Duration,
     #[cfg(feature = "artwork")] artwork: crate::artwork::ArtworkStore,
     shutdown: CancellationToken,
 ) {
@@ -290,7 +304,10 @@ pub(crate) async fn run(
     // The setup flow that is running.
     let mut setup: Option<FlowLink> = None;
     let mut links = Links::default();
-    let mut workers = Workers::default();
+    let mut workers = Workers {
+        connect_wait,
+        ..Workers::default()
+    };
     // Where the driver reads whether a device is wanted, by device id.
     let mut wanted: HashMap<String, watch::Sender<Use>> = HashMap::new();
     // The voice handlers of the voice assistants, by entity id, and the running sessions.
@@ -377,8 +394,10 @@ pub(crate) async fn run(
                     browsers.remove(entity);
                 }
                 if current {
-                    // Closes the channel: whoever waits for the device to be wanted is told.
+                    // Closes the channels: whoever waits for the device to be wanted or
+                    // connected is told.
                     wanted.remove(&id);
+                    workers.connections.remove(&id);
                 }
                 let _ = reply.send(Ok(()));
                 effects
@@ -477,6 +496,11 @@ pub(crate) async fn run(
                     if let Some(link) = setup.take_if(|link| link.setup == id) {
                         link.aborted.cancel();
                     }
+                }
+                Effect::Connection { device, connection } => {
+                    let link = workers.connections.entry(device);
+                    link.or_insert_with(|| watch::Sender::new(connection))
+                        .send_replace(connection);
                 }
                 Effect::Use {
                     device,
@@ -715,6 +739,7 @@ mod tests {
             cmd_id: "on".to_owned(),
             params: Map::new(),
             hold: None,
+            connecting: None,
         }
     }
 

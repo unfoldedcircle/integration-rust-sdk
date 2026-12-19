@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use ucr_integration::DeviceHandle;
 use ucr_integration::entity::{CommandError, EntityHandle, Switch, SwitchCommand, SwitchState};
 use ucr_integration::supervisor::{ConnectError, Link, Supervisor};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(150);
 const SOON: Duration = Duration::from_secs(2);
@@ -32,8 +32,8 @@ async fn driver() -> (Driver, DeviceHandle) {
 }
 
 /// A Remote that uses the device.
-async fn remote(driver: &Driver) -> RemoteSimulator {
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+async fn remote(driver: &Driver) -> TestRemote {
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     // Read before the subscription, so that it sends the state as an event.
     remote.request("get_entity_states", None).await.unwrap();
     let ids = json!({ "entity_ids": ["power"] });
@@ -46,7 +46,7 @@ async fn remote(driver: &Driver) -> RemoteSimulator {
 }
 
 /// The state of the driver itself, which a supervisor never changes.
-async fn device_state(remote: &mut RemoteSimulator) -> String {
+async fn device_state(remote: &mut TestRemote) -> String {
     remote.send_request("get_device_state", None).await.unwrap();
     let event = remote.expect_event("device_state").await.unwrap();
     event["msg_data"]["state"].as_str().unwrap().to_owned()
@@ -54,7 +54,7 @@ async fn device_state(remote: &mut RemoteSimulator) -> String {
 
 /// The states of the entity in the events until the driver is silent. Any other event has
 /// to be the unchanged state of the driver.
-async fn entity_states(remote: &mut RemoteSimulator) -> Vec<Value> {
+async fn entity_states(remote: &mut TestRemote) -> Vec<Value> {
     let mut states = Vec::new();
     while let Ok(message) = tokio::time::timeout(SILENCE, remote.next_message()).await {
         let message = message.unwrap();
@@ -68,7 +68,7 @@ async fn entity_states(remote: &mut RemoteSimulator) -> Vec<Value> {
     states
 }
 
-async fn entity_state(remote: &mut RemoteSimulator) -> Value {
+async fn entity_state(remote: &mut TestRemote) -> Value {
     let event = remote.expect_event("entity_change").await.unwrap();
     event["msg_data"]["attributes"]["state"].clone()
 }

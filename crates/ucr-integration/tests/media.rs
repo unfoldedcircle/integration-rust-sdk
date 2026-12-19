@@ -15,7 +15,7 @@ use ucr_integration::entity::{
 use ucr_integration::media::{
     BrowseRequest, BrowseResult, MediaBrowser, MediaItem, SearchRequest, SearchResult,
 };
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const ALBUMS: [&str; 3] = ["Kind of Blue", "Blue Train", "Moanin'"];
 
@@ -112,7 +112,7 @@ fn browse(data: Value) -> Option<Value> {
 #[tokio::test]
 async fn commands_arrive_typed_and_simple_commands_by_name() {
     let (driver, player) = driver_with_player(Duration::from_secs(10)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("subscribe_events", None).await.unwrap();
     common::drain(&mut remote).await;
 
@@ -156,7 +156,7 @@ async fn commands_arrive_typed_and_simple_commands_by_name() {
 #[tokio::test]
 async fn a_remote_browses_and_searches_the_media() {
     let (driver, _) = driver_with_player(Duration::from_secs(10)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let response = remote
         .request("browse_media", browse(json!({})))
@@ -217,7 +217,7 @@ async fn browsing_fails_cleanly() {
         .add_entity(plain, Player::default())
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let cases = [
         (json!({ "entity_id": "mp.nothing" }), 404),
@@ -251,7 +251,7 @@ async fn browsing_fails_cleanly() {
 #[tokio::test]
 async fn browsing_holds_up_nothing_and_is_bounded() {
     let (driver, player) = driver_with_player(Duration::from_secs(10)).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     let mut waiting = Vec::new();
     for _ in 0..16 {
@@ -296,7 +296,7 @@ async fn the_position_is_sent_as_reported_with_its_time() {
     let entity = MediaPlayer::entity("mp.living", "Living room");
     let handler = Player::default();
     let player = driver.handle.add_entity(entity, handler).await.unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("get_entity_states", None).await.unwrap();
     let ids = json!({ "entity_ids": ["mp.living"] });
     remote.request("subscribe_events", Some(ids)).await.unwrap();

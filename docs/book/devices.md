@@ -161,6 +161,20 @@ that connects at once doesn't make its entities unavailable for a moment each ti
 An entity can also report `Unavailable` as its own state while its device is connected: for example a zone of a
 receiver that is switched off at the mains.
 
+**A command waits while its device connects.** A button press that wakes a Remote from standby sends its command
+before the Remote says it is awake. The library ends the standby, the device becomes wanted, and the driver starts to
+connect, but the command would reach the handler before the connection is there. So the library holds a command while
+the connection of its device is being made: the driver has reported a connection of the device before, the device is
+not `Connected`, and it is `Connecting` while a Remote uses it, or the command woke it. The handler gets the command
+once the driver reports another state than `Connecting`, or when the wait has run out, and answers as always. The
+later commands of the device wait behind it, in order.
+
+`IntegrationBuilder::connect_wait` sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
+timeout; zero turns it off. It counts toward `command_timeout`. A device that is `Unreachable` or `Disconnected`
+without a wake, and a device whose driver never reports a connection, don't hold commands. A driver that reports
+`Connecting` must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
+time.
+
 ## The supervisor
 
 A `Supervisor` runs the connect function of the driver while the device is wanted, reports the connection of the
@@ -269,15 +283,16 @@ A driver that runs its own connection state machine on `wanted`, `Link::woken` a
 connections of one device for example, can retry as the supervisor does with `supervisor::RetryPolicy`. Its `default()`
 is the policy of `Supervisor::new`, to read: `initial()`, `max()`, `min_gap()`, `stable_after()` and `jitter()`.
 `delay(failed, sample)` is the delay after `failed` attempts in a row, with `sample` a random number in `0.0..1.0` that
-picks the jitter (values outside are taken as the nearest end, `NaN` as `0.0`), and `is_stable(uptime)` tells whether a connection counts as stable. No I/O: the driver keeps the
-count and the timers, and its devices follow the library when it changes its numbers.
+picks the jitter (values outside are taken as the nearest end, `NaN` as `0.0`); `random_delay(failed)` picks the sample
+at random, as the supervisor does. `is_stable(uptime)` tells whether a connection counts as stable. No I/O: the driver
+keeps the count and the timers, and its devices follow the library when it changes its numbers.
 
 ```rust
 use ucr_integration::supervisor::RetryPolicy;
 
 let policy = RetryPolicy::default();
 failed = if policy.is_stable(uptime) { 0 } else { failed + 1 };
-let wait = if failed == 0 { policy.min_gap() } else { policy.delay(failed, random_fraction()) };
+let wait = if failed == 0 { policy.min_gap() } else { policy.random_delay(failed) };
 ```
 
 ### The connection and the commands
@@ -415,13 +430,13 @@ task own it.
 
 ## Testing
 
-A device is tested without a Remote and without the device, with the simulated Remote of
-[Testing a driver](testing.md#the-simulated-remote). Subscribe to an entity of the device to make it wanted, and send
+A device is tested without a Remote and without the device, with the test client of
+[Testing a driver](testing.md#the-test-client). Subscribe to an entity of the device to make it wanted, and send
 `enter_standby`, `exit_standby`, `connect` or `disconnect` to change that. From
 [`tests/devices.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/devices.rs):
 
 ```rust
-let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 subscribe(&mut remote, &["a"]).await;
 expect_wanted(&mut wanted, true).await;
 

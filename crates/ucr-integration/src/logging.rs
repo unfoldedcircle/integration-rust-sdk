@@ -28,7 +28,8 @@
 //! ```
 //!
 //! The mDNS crate `mdns_sd` logs at most at info, also when the driver logs at debug or trace:
-//! below info it floods the output. `RUST_LOG` with a level for `mdns_sd` changes that.
+//! below info it floods the output. Below a lower level, such as warn, it logs at that level.
+//! `RUST_LOG` with a level for `mdns_sd` changes that.
 
 use std::fmt;
 use std::io::IsTerminal;
@@ -58,7 +59,8 @@ const FILTER_VARIABLE: &str = "RUST_LOG";
 const LEVEL_FILE: &str = "log_level.json";
 /// Set by systemd for a service whose output goes to the journal.
 const JOURNAL_VARIABLE: &str = "JOURNAL_STREAM";
-/// Targets that flood the output below a level, with that level, unless `RUST_LOG` names them.
+/// Targets that flood the output below a level, with that level as their most detailed one,
+/// unless a filter names them: below a lower default level they log at the default level.
 const QUIET_TARGETS: [(&str, Level); 1] = [("mdns_sd", Level::Info)];
 
 /// How much is logged: the level and everything more severe.
@@ -254,9 +256,15 @@ impl Filter {
         }
     }
 
-    /// The filter of the output.
+    /// The filter of the output, with the built-in levels of the quiet targets it does not name:
+    /// at most their level, and not above the default level.
     fn targets(&self) -> Targets {
-        let targets = Targets::new().with_targets(self.targets.clone());
+        let default = self.default.unwrap_or(LevelFilter::OFF);
+        let quiet = QUIET_TARGETS
+            .into_iter()
+            .filter(|(target, _)| !self.targets.iter().any(|(named, _)| named == target))
+            .map(|(target, level)| (target.to_owned(), level.filter().min(default)));
+        let targets = Targets::new().with_targets(self.targets.iter().cloned().chain(quiet));
         match self.default {
             Some(default) => targets.with_default(default),
             None => targets,
@@ -650,7 +658,8 @@ impl LogHandle {
 /// `RUST_LOG` takes precedence: its level, such as `debug` in `RUST_LOG=debug,mdns_sd=trace`, is
 /// the default, and its levels per target, such as `mdns_sd=trace`, apply in addition, also when
 /// the level changes. Without a level for it in `RUST_LOG`, `mdns_sd` logs at most at info,
-/// whatever the level of the driver: below it floods the output. It is read in the form of [`Targets`]: a level, and `target=level`
+/// whatever the level of the driver: below it floods the output. Below a lower level, such as
+/// warn, it logs at that level. It is read in the form of [`Targets`]: a level, and `target=level`
 /// entries, separated by commas; the span and field filters of `EnvFilter` are not supported.
 /// Empty entries are left out, and an empty `RUST_LOG` counts as not set. A value that cannot be
 /// read, such as an unknown level, is ignored with a warning.
@@ -741,14 +750,12 @@ fn parse_filter(value: &str) -> Option<Result<Targets, ParseError>> {
 }
 
 /// The levels without a filter of the driver, and the default level: that of `targets` if it
-/// has one, else `level`. The levels of `targets` are laid over the built-in ones.
+/// has one, else `level`. The levels of `targets` are laid over `level`; the built-in levels of
+/// the quiet targets are added for the output.
 fn filter(level: Level, targets: &Targets) -> (Filter, Level) {
-    let quiet = QUIET_TARGETS
-        .into_iter()
-        .map(|(target, level)| (target.to_owned(), level.filter()));
     let built_in = Filter {
         default: Some(level.filter()),
-        targets: quiet.collect(),
+        targets: Vec::new(),
     };
     let base = built_in.merged(&Filter::of(targets));
     let default = base.level().unwrap_or(level);
@@ -883,12 +890,51 @@ where
             tracing::Level::DEBUG | tracing::Level::TRACE => "<6>",
         };
         writer.write_str(priority)?;
-        let mut record = String::new();
-        self.0.format_event(ctx, Writer::new(&mut record), event)?;
+        let mut line = OneLine {
+            writer: &mut writer,
+            line_break: false,
+        };
+        self.0.format_event(ctx, Writer::new(&mut line), event)?;
         // The line break that ends the record stays.
-        let record = record.strip_suffix('\n').unwrap_or(&record);
-        let record = record.replace(['\n', '\r', '\0'], " ");
-        writeln!(writer, "{record}")
+        writer.write_char('\n')
+    }
+}
+
+/// Writes a record without its line breaks: a space in place of each `\n`, `\r` and `\0`, but
+/// none for a `\n` at its end. Nothing is copied.
+struct OneLine<'a, 'w> {
+    writer: &'a mut Writer<'w>,
+    /// A `\n` was the last character: a space if more follows.
+    line_break: bool,
+}
+
+impl OneLine<'_, '_> {
+    fn write_line_break(&mut self) -> fmt::Result {
+        if std::mem::take(&mut self.line_break) {
+            self.writer.write_char(' ')?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Write for OneLine<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let mut rest = text;
+        while let Some(at) = rest.find(['\n', '\r', '\0']) {
+            self.write_line_break()?;
+            self.writer.write_str(&rest[..at])?;
+            if rest.as_bytes()[at] == b'\n' {
+                self.line_break = true;
+            } else {
+                self.writer.write_char(' ')?;
+            }
+            rest = &rest[at + 1..];
+        }
+        if !rest.is_empty() {
+            self.write_line_break()?;
+            self.writer.write_str(rest)?;
+        }
+        Ok(())
     }
 }
 
@@ -1157,6 +1203,27 @@ mod tests {
     }
 
     #[test]
+    fn one_line_replaces_the_line_breaks_but_the_last() {
+        let one_line = |parts: &[&str]| {
+            let mut text = String::new();
+            let mut writer = Writer::new(&mut text);
+            let mut line = OneLine {
+                writer: &mut writer,
+                line_break: false,
+            };
+            for part in parts {
+                fmt::Write::write_str(&mut line, part).unwrap();
+            }
+            text
+        };
+        assert_eq!(one_line(&["plain"]), "plain");
+        assert_eq!(one_line(&["a\nb\r\nc\0d\n"]), "a b  c d");
+        assert_eq!(one_line(&["a\n", "\n"]), "a ");
+        assert_eq!(one_line(&["a\n", "b", "\n", ""]), "a b");
+        assert_eq!(one_line(&["\n\na"]), "  a");
+    }
+
+    #[test]
     fn journal_lines_have_no_time_level_or_colour() {
         let lines = capture(Level::Info, true, |_| {
             let span = info_span!("conn", id = 7);
@@ -1276,6 +1343,28 @@ mod tests {
         });
         let lines = output.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
+
+        // Never above the default level (#185).
+        let output = Output::default();
+        let (output_of, log) = subscriber(Level::Warn, Targets::new(), true, false, output.clone());
+        tracing::subscriber::with_default(output_of, || {
+            info!(target: "mdns_sd::service_daemon", "hidden");
+            warn!(target: "mdns_sd::service_daemon", "shown");
+            log.set_level(Level::Error);
+            warn!(target: "mdns_sd", "hidden");
+            log.set_filter(&"warn,my_driver=debug".parse().unwrap());
+            info!(target: "mdns_sd", "hidden");
+            log.set_level(Level::Debug);
+            info!(target: "mdns_sd", "shown");
+        });
+        let lines = output.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let targets: Targets = "warn".parse().unwrap();
+        let (output_of, _log) = subscriber(Level::Debug, targets, true, false, output.clone());
+        tracing::subscriber::with_default(output_of, || {
+            info!(target: "mdns_sd", "hidden");
+        });
+        assert_eq!(output.lines().len(), 2);
 
         // RUST_LOG names it.
         let output = Output::default();

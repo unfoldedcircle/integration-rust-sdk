@@ -6,7 +6,7 @@ A driver is tested without a Remote and without a device. There are four ways:
 - **A command handler** runs with a test handle of its entity, which keeps the updates the handler reports.
 - **The pages of a setup** are answered by a `SetupScript`, so the driver's `discover`, `pair` and actions run in a unit
   test.
-- **The whole driver** runs against `RemoteSimulator` of the crate `ucr-integration-testing`, which plays the Remote.
+- **The whole driver** runs against `TestRemote` of the crate `ucr-integration-testing`, which plays the Remote.
 
 ## Declared settings pages
 
@@ -142,12 +142,18 @@ conversation, `SetupUi::answers`), `language("de")`, `expert()` for the advanced
 `fields`.
 
 Discovery finds nothing in a script, and `SetupContext::integration` is a handle to no running driver: its calls fail.
-For those, run the driver against the simulated Remote.
+For those, run the driver against the test client.
 
-## The simulated Remote
+## The test client
 
-`RemoteSimulator` connects to the driver over WebSocket, sends requests and events, and returns what the driver sends.
-Messages are `serde_json::Value`s in the form they have on the wire, so a test checks exactly what a Remote would get.
+`TestRemote` is a scripted test client in the Remote's place. It connects to the driver over WebSocket, sends the
+requests and events a test tells it to, in the order and at the time the test chooses, and returns what the driver
+sends. Messages are `serde_json::Value`s in the form they have on the wire, so a test checks exactly what a Remote would
+get.
+
+It is not the Core Simulator, which runs the Remote's own software. It does not reproduce the Remote's behaviour or
+timing: it has no UI, no keep-alive or repeat timing of its own, and it waits for an answer only when the test does. A
+test shows what the driver does with the messages the test sends, not what a Remote sends.
 
 Add it as a development dependency, next to the library:
 
@@ -186,11 +192,11 @@ the tests, `UC_SETUP_TIMEOUT` for example.
 
 ### Talk to it as a Remote
 
-`RemoteSimulator::connect` connects and waits until the driver has authenticated it. `request` sends a request and
+`TestRemote::connect` connects and waits until the driver has authenticated it. `request` sends a request and
 returns the response to it; `expect_event` returns the next event with that name:
 
 ```rust
-let mut remote = RemoteSimulator::connect(addr).await.unwrap();
+let mut remote = TestRemote::connect(addr).await.unwrap();
 
 // What a Remote does at the start of a session: subscribe, then read the states.
 let subscribe = json!({ "entity_ids": ["switch.lamp"] });
@@ -206,7 +212,7 @@ assert_eq!(change["msg_data"]["attributes"]["state"], "ON");
 ```
 
 Other messages that arrive meanwhile are kept for the following calls, so a test doesn't depend on their order. The
-simulator also answers the driver's requests for the version, the supported entity types and the localization of the
+test client also answers the driver's requests for the version, the supported entity types and the localization of the
 Remote, and answers pings.
 
 | Call | What it does |
@@ -221,15 +227,15 @@ Remote, and answers pings.
 | `voice_begin`, `voice_data`, `voice_end` | the audio of a voice session, as the Remote's microphone sends it |
 | `close()` | closes the connection |
 
-`RemoteSimulator::builder(addr)` changes how the simulator connects and answers, then `connect()`:
+`TestRemote::builder(addr)` changes how the test client connects and answers, then `connect()`:
 
 | Option | What it does |
 | --- | --- |
 | `header_token(token)` | sends the token of a driver that requires one |
 | `manual_authentication()` | leaves the first message, `authentication`, to the test |
 | `manual_answers()` | leaves the driver's requests to the test |
-| `api_version`, `core_version`, `os_version` | the versions the simulator reports |
-| `timeout(duration)` | how long each call waits, 2 seconds by default; then it fails with `SimulatorError::Timeout` |
+| `api_version`, `core_version`, `os_version` | the versions the test client reports |
+| `timeout(duration)` | how long each call waits, 2 seconds by default; then it fails with `TestRemoteError::Timeout` |
 
 ### A setup flow
 
@@ -278,12 +284,12 @@ tests the standard flow this way. Keep the store of the test in a directory of i
   sends two requests first, for example `get_driver_version` twice.
 - **The current state needs a read first.** A subscription sends the current state of its entities only after the
   Remote has read the states with `get_entity_states` in this session.
-- **A page that moves on by itself** may take longer than the simulator waits by default: set a longer `timeout`.
+- **A page that moves on by itself** may take longer than the test client waits by default: set a longer `timeout`.
 - **A test of a long timeout** skips the wait with Tokio's paused clock. The crate documentation of
   `ucr-integration-testing` has an example.
 
 The [README of the crate](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration-testing/README.md)
-has a whole first test. The tests of the library use the simulator for every part of the API: see
+has a whole first test. The tests of the library use the test client for every part of the API: see
 [crates/ucr-integration/tests](https://github.com/unfoldedcircle/integration-rust-sdk/tree/main/crates/ucr-integration/tests),
 for example `setup.rs` for a setup flow, `voice.rs` for a voice session and `entities.rs` for subscriptions and
 updates.

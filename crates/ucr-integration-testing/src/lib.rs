@@ -1,19 +1,26 @@
-//! Remote simulator for testing integration drivers built with `ucr-integration`.
+//! A scripted test client in the Remote's place, for testing integration drivers built with
+//! `ucr-integration`.
 //!
-//! It plays the Remote's side of the
-//! [Integration API](https://github.com/unfoldedcircle/core-api/tree/main/integration-api), so a
-//! driver can be tested without a device: [`RemoteSimulator`] connects to the driver, sends
-//! requests and events, and returns what the driver sends.
+//! [`TestRemote`] connects to the driver over the
+//! [Integration API](https://github.com/unfoldedcircle/core-api/tree/main/integration-api), sends
+//! the requests and events a test tells it to, in the order and at the time the test chooses,
+//! and returns what the driver sends. So a driver can be tested without a Remote and without a
+//! device.
+//!
+//! It is not the Core Simulator, which runs the Remote's own software. It does not reproduce the
+//! Remote's behaviour or timing: it has no UI, no keep-alive or repeat timing of its own, and it
+//! waits for an answer only when the test does. A test shows what the driver does with the
+//! messages the test sends, not what a Remote sends.
 //!
 //! Messages are [`serde_json::Value`]s in the form they have on the wire, for example
 //! `{"kind": "resp", "req_id": 1, "msg": "driver_version", "code": 200, "msg_data": {…}}`.
 //!
 //! ```no_run
-//! use ucr_integration_testing::RemoteSimulator;
+//! use ucr_integration_testing::TestRemote;
 //!
-//! # async fn example(addr: std::net::SocketAddr) -> Result<(), ucr_integration_testing::SimulatorError> {
+//! # async fn example(addr: std::net::SocketAddr) -> Result<(), ucr_integration_testing::TestRemoteError> {
 //! // `addr` is where the driver under test listens.
-//! let mut remote = RemoteSimulator::connect(addr).await?;
+//! let mut remote = TestRemote::connect(addr).await?;
 //!
 //! let response = remote.request("get_driver_version", None).await?;
 //! assert_eq!(response["code"], 200);
@@ -29,15 +36,15 @@
 //!
 //! A test of a timeout, such as the time a Remote has to authenticate, skips the wait with
 //! Tokio's paused clock. Pause it only around the wait: a paused clock jumps ahead whenever all
-//! tasks wait, which would also end the handshake and the waits of the simulator. The driver's
-//! own timers jump with it, so pausing only the simulator's clock would not help either.
+//! tasks wait, which would also end the handshake and the waits of the test client. The driver's
+//! own timers jump with it, so pausing only the test client's clock would not help either.
 //!
 //! ```no_run
 //! use std::time::Duration;
 //!
-//! # async fn example(addr: std::net::SocketAddr) -> Result<(), ucr_integration_testing::SimulatorError> {
+//! # async fn example(addr: std::net::SocketAddr) -> Result<(), ucr_integration_testing::TestRemoteError> {
 //! // The driver wants a token, and the test does not send it.
-//! let mut remote = ucr_integration_testing::RemoteSimulator::builder(addr)
+//! let mut remote = ucr_integration_testing::TestRemote::builder(addr)
 //!     .manual_authentication()
 //!     .connect()
 //!     .await?;
@@ -74,10 +81,22 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 pub use self::setup::{SetupPage, SetupResult, SetupSession, SetupStep};
 
-/// Why a call of the simulator failed.
+/// The former name of [`TestRemote`].
+#[deprecated(note = "renamed to `TestRemote`: it is a test client, not the Core Simulator")]
+pub type RemoteSimulator = TestRemote;
+
+/// The former name of [`TestRemoteBuilder`].
+#[deprecated(note = "renamed to `TestRemoteBuilder`")]
+pub type RemoteSimulatorBuilder = TestRemoteBuilder;
+
+/// The former name of [`TestRemoteError`].
+#[deprecated(note = "renamed to `TestRemoteError`")]
+pub type SimulatorError = TestRemoteError;
+
+/// Why a call of the test client failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum SimulatorError {
+pub enum TestRemoteError {
     /// The driver answered the connection request with this HTTP status instead of accepting it.
     Rejected(u16),
     /// The connection could not be established, or a message could not be sent.
@@ -90,7 +109,7 @@ pub enum SimulatorError {
     Unexpected(String),
 }
 
-impl fmt::Display for SimulatorError {
+impl fmt::Display for TestRemoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected(status) => write!(f, "connection rejected with HTTP status {status}"),
@@ -103,11 +122,11 @@ impl fmt::Display for SimulatorError {
     }
 }
 
-impl std::error::Error for SimulatorError {}
+impl std::error::Error for TestRemoteError {}
 
-/// Configures a [`RemoteSimulator`]. Created by [`RemoteSimulator::builder`].
+/// Configures a [`TestRemote`]. Created by [`TestRemote::builder`].
 #[derive(Debug, Clone)]
-pub struct RemoteSimulatorBuilder {
+pub struct TestRemoteBuilder {
     addr: SocketAddr,
     header_token: Option<String>,
     await_authentication: bool,
@@ -118,7 +137,7 @@ pub struct RemoteSimulatorBuilder {
     timeout: Duration,
 }
 
-impl RemoteSimulatorBuilder {
+impl TestRemoteBuilder {
     /// Sends this token in the `auth-token` header of the connection request.
     #[must_use]
     pub fn header_token(mut self, token: impl Into<String>) -> Self {
@@ -129,7 +148,7 @@ impl RemoteSimulatorBuilder {
     /// Does not wait for the `authentication` message after connecting.
     ///
     /// Use it to test authentication itself: the first message of the driver, `auth_required` or
-    /// `authentication`, is then returned by [`RemoteSimulator::next_message`].
+    /// `authentication`, is then returned by [`TestRemote::next_message`].
     #[must_use]
     pub fn manual_authentication(mut self) -> Self {
         self.await_authentication = false;
@@ -138,7 +157,7 @@ impl RemoteSimulatorBuilder {
 
     /// Does not answer the requests of the driver.
     ///
-    /// By default the simulator answers `get_version`, `get_supported_entity_types` and
+    /// By default the test client answers `get_version`, `get_supported_entity_types` and
     /// `get_localization_cfg` as a Remote 3 would, and the test does not see them. With this
     /// setting they are returned like every other message.
     #[must_use]
@@ -147,7 +166,7 @@ impl RemoteSimulatorBuilder {
         self
     }
 
-    /// Sets the version of the Integration API the simulator reports when the driver asks for
+    /// Sets the version of the Integration API the test client reports when the driver asks for
     /// its version. The default is `0.20.0`. See
     /// [`connect`](Self::connect) for when the driver learns it.
     ///
@@ -159,7 +178,7 @@ impl RemoteSimulatorBuilder {
         self
     }
 
-    /// Sets the version of the core app the simulator reports when the driver asks for its
+    /// Sets the version of the core app the test client reports when the driver asks for its
     /// version. The default is `0.88.2`. See
     /// [`connect`](Self::connect) for when the driver learns it.
     #[must_use]
@@ -168,7 +187,7 @@ impl RemoteSimulatorBuilder {
         self
     }
 
-    /// Sets the version of the firmware the simulator reports when the driver asks for its
+    /// Sets the version of the firmware the test client reports when the driver asks for its
     /// version. The default is `2.15.0`. See
     /// [`connect`](Self::connect) for when the driver learns it.
     #[must_use]
@@ -187,19 +206,19 @@ impl RemoteSimulatorBuilder {
     /// Connects to the driver.
     ///
     /// The driver asks the Remote for its version and more after the authentication; the
-    /// simulator answers these requests while a later call waits, not here. A test whose
+    /// test client answers these requests while a later call waits, not here. A test whose
     /// driver depends on what the Remote reports, such as the versions, sends two requests
-    /// first, for example `get_driver_version` twice: the simulator answers the driver while it
+    /// first, for example `get_driver_version` twice: the test client answers the driver while it
     /// waits for the first response, and the driver reads these answers before the second
     /// request. Until then, the driver treats the Remote as one that reported nothing.
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Rejected`] if the driver refuses the connection, for example with
+    /// [`TestRemoteError::Rejected`] if the driver refuses the connection, for example with
     /// status 401 for a wrong token. Unless [`manual_authentication`](Self::manual_authentication)
     /// is set, also every error of waiting for the `authentication` message.
-    pub async fn connect(self) -> Result<RemoteSimulator, SimulatorError> {
-        let connection = |error: &dyn fmt::Display| SimulatorError::Connection(error.to_string());
+    pub async fn connect(self) -> Result<TestRemote, TestRemoteError> {
+        let connection = |error: &dyn fmt::Display| TestRemoteError::Connection(error.to_string());
 
         let mut request = format!("ws://{}/ws", self.addr)
             .into_client_request()
@@ -211,12 +230,12 @@ impl RemoteSimulatorBuilder {
         let (ws, _) = match connect_async(request).await {
             Ok(connected) => connected,
             Err(tungstenite::Error::Http(response)) => {
-                return Err(SimulatorError::Rejected(response.status().as_u16()));
+                return Err(TestRemoteError::Rejected(response.status().as_u16()));
             }
             Err(error) => return Err(connection(&error)),
         };
 
-        let mut remote = RemoteSimulator {
+        let mut remote = TestRemote {
             ws,
             last_id: 0,
             timeout: self.timeout,
@@ -231,7 +250,7 @@ impl RemoteSimulatorBuilder {
         if self.await_authentication {
             let message = remote.next_message().await?;
             if message["msg"] != "authentication" || message["code"] != 200 {
-                return Err(SimulatorError::Unexpected(format!(
+                return Err(TestRemoteError::Unexpected(format!(
                     "first message is not a successful authentication: {message}"
                 )));
             }
@@ -240,9 +259,9 @@ impl RemoteSimulatorBuilder {
     }
 }
 
-/// A simulated Remote, connected to a driver.
+/// A scripted test client in the Remote's place, connected to a driver.
 #[derive(Debug)]
-pub struct RemoteSimulator {
+pub struct TestRemote {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     last_id: u32,
     timeout: Duration,
@@ -252,20 +271,20 @@ pub struct RemoteSimulator {
     inbox: VecDeque<Value>,
 }
 
-impl RemoteSimulator {
+impl TestRemote {
     /// Connects to the driver at `addr` and waits for its `authentication` message, as a Remote
     /// does with a driver that needs no token.
     ///
     /// # Errors
     ///
-    /// See [`RemoteSimulatorBuilder::connect`].
-    pub async fn connect(addr: SocketAddr) -> Result<Self, SimulatorError> {
+    /// See [`TestRemoteBuilder::connect`].
+    pub async fn connect(addr: SocketAddr) -> Result<Self, TestRemoteError> {
         Self::builder(addr).connect().await
     }
 
-    /// Starts to configure a simulator for the driver at `addr`.
-    pub fn builder(addr: SocketAddr) -> RemoteSimulatorBuilder {
-        RemoteSimulatorBuilder {
+    /// Starts to configure a test client for the driver at `addr`.
+    pub fn builder(addr: SocketAddr) -> TestRemoteBuilder {
+        TestRemoteBuilder {
             addr,
             header_token: None,
             await_authentication: true,
@@ -283,13 +302,13 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Timeout`] if no response arrives in time, [`SimulatorError::Closed`] if
+    /// [`TestRemoteError::Timeout`] if no response arrives in time, [`TestRemoteError::Closed`] if
     /// the driver closes the connection instead.
     pub async fn request(
         &mut self,
         msg: &str,
         msg_data: Option<Value>,
-    ) -> Result<Value, SimulatorError> {
+    ) -> Result<Value, TestRemoteError> {
         let id = self.send_request(msg, msg_data).await?;
         self.expect_response(id).await
     }
@@ -301,9 +320,9 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Timeout`] if the response does not arrive in time,
-    /// [`SimulatorError::Closed`] if the driver closes the connection instead.
-    pub async fn expect_response(&mut self, id: u32) -> Result<Value, SimulatorError> {
+    /// [`TestRemoteError::Timeout`] if the response does not arrive in time,
+    /// [`TestRemoteError::Closed`] if the driver closes the connection instead.
+    pub async fn expect_response(&mut self, id: u32) -> Result<Value, TestRemoteError> {
         self.expect(&format!("the response to request {id}"), |message| {
             message["kind"] == "resp" && message["req_id"] == id
         })
@@ -314,12 +333,12 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Connection`] if the request cannot be sent.
+    /// [`TestRemoteError::Connection`] if the request cannot be sent.
     pub async fn send_request(
         &mut self,
         msg: &str,
         msg_data: Option<Value>,
-    ) -> Result<u32, SimulatorError> {
+    ) -> Result<u32, TestRemoteError> {
         self.last_id += 1;
         let mut request = json!({ "kind": "req", "id": self.last_id, "msg": msg });
         if let Some(msg_data) = msg_data {
@@ -333,12 +352,12 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Connection`] if the event cannot be sent.
+    /// [`TestRemoteError::Connection`] if the event cannot be sent.
     pub async fn send_event(
         &mut self,
         msg: &str,
         msg_data: Option<Value>,
-    ) -> Result<(), SimulatorError> {
+    ) -> Result<(), TestRemoteError> {
         let mut event = json!({ "kind": "event", "msg": msg });
         if let Some(msg_data) = msg_data {
             event["msg_data"] = msg_data;
@@ -350,24 +369,24 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Connection`] if the text cannot be sent.
-    pub async fn send_text(&mut self, text: &str) -> Result<(), SimulatorError> {
+    /// [`TestRemoteError::Connection`] if the text cannot be sent.
+    pub async fn send_text(&mut self, text: &str) -> Result<(), TestRemoteError> {
         self.ws
             .send(Message::text(text))
             .await
-            .map_err(|error| SimulatorError::Connection(error.to_string()))
+            .map_err(|error| TestRemoteError::Connection(error.to_string()))
     }
 
     /// Sends a binary message as it is.
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Connection`] if the message cannot be sent.
-    pub async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), SimulatorError> {
+    /// [`TestRemoteError::Connection`] if the message cannot be sent.
+    pub async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), TestRemoteError> {
         self.ws
             .send(Message::binary(bytes))
             .await
-            .map_err(|error| SimulatorError::Connection(error.to_string()))
+            .map_err(|error| TestRemoteError::Connection(error.to_string()))
     }
 
     /// Announces the audio of a voice session, as a Remote does before it sends audio:
@@ -376,19 +395,19 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Unexpected`] if there is no sample format with that name,
-    /// [`SimulatorError::Connection`] if the message cannot be sent.
+    /// [`TestRemoteError::Unexpected`] if there is no sample format with that name,
+    /// [`TestRemoteError::Connection`] if the message cannot be sent.
     pub async fn voice_begin(
         &mut self,
         session_id: u32,
         channels: u32,
         sample_rate: u32,
         sample_format: &str,
-    ) -> Result<(), SimulatorError> {
+    ) -> Result<(), TestRemoteError> {
         let formats = ["", "I8", "I16", "I32", "U8", "U16", "U32", "F32"];
         let Some(format) = formats.iter().position(|name| *name == sample_format) else {
             let unknown = format!("no sample format is named {sample_format}");
-            return Err(SimulatorError::Unexpected(unknown));
+            return Err(TestRemoteError::Unexpected(unknown));
         };
         let mut configuration = Vec::new();
         proto::varint_field(&mut configuration, 1, u64::from(channels));
@@ -407,12 +426,12 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Connection`] if the message cannot be sent.
+    /// [`TestRemoteError::Connection`] if the message cannot be sent.
     pub async fn voice_data(
         &mut self,
         session_id: u32,
         samples: &[u8],
-    ) -> Result<(), SimulatorError> {
+    ) -> Result<(), TestRemoteError> {
         let mut data = Vec::new();
         proto::varint_field(&mut data, 1, u64::from(session_id));
         proto::bytes_field(&mut data, 2, samples);
@@ -424,15 +443,15 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Connection`] if the message cannot be sent.
-    pub async fn voice_end(&mut self, session_id: u32) -> Result<(), SimulatorError> {
+    /// [`TestRemoteError::Connection`] if the message cannot be sent.
+    pub async fn voice_end(&mut self, session_id: u32) -> Result<(), TestRemoteError> {
         let mut end = Vec::new();
         proto::varint_field(&mut end, 1, u64::from(session_id));
         self.send_voice(3, &end).await
     }
 
     /// Sends a voice message: the field of the `IntegrationMessage` with the given number.
-    async fn send_voice(&mut self, field: u32, message: &[u8]) -> Result<(), SimulatorError> {
+    async fn send_voice(&mut self, field: u32, message: &[u8]) -> Result<(), TestRemoteError> {
         let mut frame = Vec::new();
         proto::bytes_field(&mut frame, field, message);
         self.send_binary(frame).await
@@ -442,9 +461,9 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Timeout`] if none arrives in time, [`SimulatorError::Closed`] if the
+    /// [`TestRemoteError::Timeout`] if none arrives in time, [`TestRemoteError::Closed`] if the
     /// driver closes the connection instead.
-    pub async fn next_message(&mut self) -> Result<Value, SimulatorError> {
+    pub async fn next_message(&mut self) -> Result<Value, TestRemoteError> {
         self.expect("a message", |_| true).await
     }
 
@@ -454,9 +473,9 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Timeout`] if no such event arrives in time, [`SimulatorError::Closed`]
+    /// [`TestRemoteError::Timeout`] if no such event arrives in time, [`TestRemoteError::Closed`]
     /// if the driver closes the connection instead.
-    pub async fn expect_event(&mut self, msg: &str) -> Result<Value, SimulatorError> {
+    pub async fn expect_event(&mut self, msg: &str) -> Result<Value, TestRemoteError> {
         self.expect(&format!("the event `{msg}`"), |message| {
             message["kind"] == "event" && message["msg"] == msg
         })
@@ -467,18 +486,18 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Unexpected`] with the message if one arrives or was kept by an earlier
-    /// call, [`SimulatorError::Closed`] if the driver closes the connection.
-    pub async fn expect_silence(&mut self, duration: Duration) -> Result<(), SimulatorError> {
+    /// [`TestRemoteError::Unexpected`] with the message if one arrives or was kept by an earlier
+    /// call, [`TestRemoteError::Closed`] if the driver closes the connection.
+    pub async fn expect_silence(&mut self, duration: Duration) -> Result<(), TestRemoteError> {
         let message = match self.inbox.pop_front() {
             Some(message) => message,
             None => match self.receive(Instant::now() + duration, "").await {
-                Err(SimulatorError::Timeout(_)) => return Ok(()),
+                Err(TestRemoteError::Timeout(_)) => return Ok(()),
                 Err(error) => return Err(error),
                 Ok(message) => message,
             },
         };
-        Err(SimulatorError::Unexpected(message.to_string()))
+        Err(TestRemoteError::Unexpected(message.to_string()))
     }
 
     /// Waits until the driver closes the connection and returns the WebSocket close code, if
@@ -486,8 +505,8 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Timeout`] if the driver does not close the connection in time.
-    pub async fn expect_close(&mut self) -> Result<Option<u16>, SimulatorError> {
+    /// [`TestRemoteError::Timeout`] if the driver does not close the connection in time.
+    pub async fn expect_close(&mut self) -> Result<Option<u16>, TestRemoteError> {
         let deadline = Instant::now() + self.timeout;
         loop {
             match self
@@ -495,7 +514,7 @@ impl RemoteSimulator {
                 .await
             {
                 Ok(_) => {}
-                Err(SimulatorError::Closed(code)) => return Ok(code),
+                Err(TestRemoteError::Closed(code)) => return Ok(code),
                 Err(error) => return Err(error),
             }
         }
@@ -513,7 +532,7 @@ impl RemoteSimulator {
     /// Other messages that arrive before it are kept for the following calls.
     ///
     /// ```no_run
-    /// # async fn example(remote: &mut ucr_integration_testing::RemoteSimulator) {
+    /// # async fn example(remote: &mut ucr_integration_testing::TestRemote) {
     /// let response = remote
     ///     .expect("a response", |message| message["kind"] == "resp")
     ///     .await
@@ -523,13 +542,13 @@ impl RemoteSimulator {
     ///
     /// # Errors
     ///
-    /// [`SimulatorError::Timeout`] if no such message arrives in time,
-    /// [`SimulatorError::Closed`] if the driver closes the connection instead.
+    /// [`TestRemoteError::Timeout`] if no such message arrives in time,
+    /// [`TestRemoteError::Closed`] if the driver closes the connection instead.
     pub async fn expect(
         &mut self,
         what: &str,
         matches: impl Fn(&Value) -> bool,
-    ) -> Result<Value, SimulatorError> {
+    ) -> Result<Value, TestRemoteError> {
         if let Some(index) = self.inbox.iter().position(&matches) {
             return Ok(self.inbox.remove(index).expect("the index was just found"));
         }
@@ -545,11 +564,11 @@ impl RemoteSimulator {
 
     /// Reads the next message for the test from the connection. Requests of the driver are
     /// answered on the way, if configured.
-    async fn receive(&mut self, deadline: Instant, what: &str) -> Result<Value, SimulatorError> {
+    async fn receive(&mut self, deadline: Instant, what: &str) -> Result<Value, TestRemoteError> {
         loop {
             let frame = match timeout_at(deadline, self.ws.next()).await {
-                Err(_) => return Err(SimulatorError::Timeout(what.to_owned())),
-                Ok(None | Some(Err(_))) => return Err(SimulatorError::Closed(None)),
+                Err(_) => return Err(TestRemoteError::Timeout(what.to_owned())),
+                Ok(None | Some(Err(_))) => return Err(TestRemoteError::Closed(None)),
                 Ok(Some(Ok(frame))) => frame,
             };
             let text = match frame {
@@ -557,13 +576,15 @@ impl RemoteSimulator {
                 Message::Close(frame) => {
                     // Sends the answer to the close frame. An error means the driver is gone.
                     let _ = self.ws.flush().await;
-                    return Err(SimulatorError::Closed(frame.map(|f| f.code.into())));
+                    return Err(TestRemoteError::Closed(frame.map(|f| f.code.into())));
                 }
                 // Pings are answered by the WebSocket layer.
                 _ => continue,
             };
             let message: Value = serde_json::from_str(&text).map_err(|_| {
-                SimulatorError::Unexpected(format!("the driver sent text that is not JSON: {text}"))
+                TestRemoteError::Unexpected(format!(
+                    "the driver sent text that is not JSON: {text}"
+                ))
             })?;
             if self.answer_requests
                 && message["kind"] == "req"
@@ -578,7 +599,7 @@ impl RemoteSimulator {
     }
 }
 
-/// The versions the simulator reports.
+/// The versions the test client reports.
 #[derive(Debug)]
 struct Versions {
     api: String,
@@ -586,15 +607,15 @@ struct Versions {
     os: String,
 }
 
-/// The answer of a Remote 3 to a request of the driver, for the requests the simulator knows.
+/// The answer of a Remote 3 to a request of the driver, for the requests the test client knows.
 fn answer(request: &Value, versions: &Versions) -> Option<Value> {
     let (msg, msg_data) = match request["msg"].as_str()? {
         "get_version" => (
             "version",
             json!({
                 "model": "UCR3",
-                "device_name": "Remote simulator",
-                "hostname": "remote-simulator",
+                "device_name": "Test Remote",
+                "hostname": "test-remote",
                 "address": "02:00:00:00:00:01",
                 "api": versions.api,
                 "core": versions.core,
@@ -642,7 +663,7 @@ fn answer(request: &Value, versions: &Versions) -> Option<Value> {
 }
 
 /// The protocol buffer encoding of the voice messages
-/// (`integration-api/ucr_integration_voice.proto`), written out by hand: the simulator does not
+/// (`integration-api/ucr_integration_voice.proto`), written out by hand: the test client does not
 /// share an encoder with the library it tests.
 mod proto {
     /// A number in the variable-length encoding: 7 bits per byte, the lowest first, and the

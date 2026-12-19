@@ -100,6 +100,7 @@ impl Integration {
             intro_fields: Vec::new(),
             setup_timeout: None,
             command_timeout: Duration::from_secs(10),
+            connect_wait: Duration::from_millis(1500),
             #[cfg(feature = "artwork")]
             artwork: crate::artwork::ArtworkConfig::default(),
             config: Config {
@@ -292,6 +293,7 @@ pub struct IntegrationBuilder {
     intro_fields: Vec<String>,
     setup_timeout: Option<Duration>,
     command_timeout: Duration,
+    connect_wait: Duration,
     #[cfg(feature = "artwork")]
     artwork: crate::artwork::ArtworkConfig,
     config: Config,
@@ -470,6 +472,21 @@ impl IntegrationBuilder {
     #[must_use]
     pub fn command_timeout(mut self, timeout: Duration) -> Self {
         self.command_timeout = timeout;
+        self
+    }
+
+    /// Sets how long a command waits for its device to connect, at most. A command for an
+    /// entity of a device whose connection is being made reaches its [`CommandHandler`] once
+    /// the device reports a connection other than [`Connecting`](crate::DeviceConnection::Connecting),
+    /// or when this time has run out. "Being made" means: the driver has reported a connection
+    /// of the device before, the device is not connected, and it is connecting while a Remote
+    /// uses it, or the command woke it, as a button press does that wakes a Remote from
+    /// standby. The wait counts toward the [`command_timeout`](Self::command_timeout), and
+    /// later commands of the device wait behind it. The default is 1.5 seconds: longer makes
+    /// the Remote show a timeout. Zero turns the wait off.
+    #[must_use]
+    pub fn connect_wait(mut self, wait: Duration) -> Self {
+        self.connect_wait = wait;
         self
     }
 
@@ -658,6 +675,7 @@ impl IntegrationBuilder {
             self.setup.map(|flow| (flow, setup_timeout)),
             discovery.clone(),
             self.command_timeout,
+            self.connect_wait,
             #[cfg(feature = "artwork")]
             artwork.clone(),
             stop.clone(),
