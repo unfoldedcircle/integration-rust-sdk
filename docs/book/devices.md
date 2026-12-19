@@ -283,15 +283,16 @@ A driver that runs its own connection state machine on `wanted`, `Link::woken` a
 connections of one device for example, can retry as the supervisor does with `supervisor::RetryPolicy`. Its `default()`
 is the policy of `Supervisor::new`, to read: `initial()`, `max()`, `min_gap()`, `stable_after()` and `jitter()`.
 `delay(failed, sample)` is the delay after `failed` attempts in a row, with `sample` a random number in `0.0..1.0` that
-picks the jitter (values outside are taken as the nearest end, `NaN` as `0.0`), and `is_stable(uptime)` tells whether a connection counts as stable. No I/O: the driver keeps the
-count and the timers, and its devices follow the library when it changes its numbers.
+picks the jitter (values outside are taken as the nearest end, `NaN` as `0.0`); `random_delay(failed)` picks the sample
+at random, as the supervisor does. `is_stable(uptime)` tells whether a connection counts as stable. No I/O: the driver
+keeps the count and the timers, and its devices follow the library when it changes its numbers.
 
 ```rust
 use ucr_integration::supervisor::RetryPolicy;
 
 let policy = RetryPolicy::default();
 failed = if policy.is_stable(uptime) { 0 } else { failed + 1 };
-let wait = if failed == 0 { policy.min_gap() } else { policy.delay(failed, random_fraction()) };
+let wait = if failed == 0 { policy.min_gap() } else { policy.random_delay(failed) };
 ```
 
 ### The connection and the commands
