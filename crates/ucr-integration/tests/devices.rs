@@ -578,8 +578,8 @@ impl Waiting {
 
     /// A Remote that used the device, which was connected, and is now in standby with the
     /// device disconnected, as a supervisor leaves it.
-    async fn remote_in_standby(&self) -> RemoteSimulator {
-        let mut remote = RemoteSimulator::connect(self.driver.addr).await.unwrap();
+    async fn remote_in_standby(&self) -> TestRemote {
+        let mut remote = TestRemote::connect(self.driver.addr).await.unwrap();
         subscribe(&mut remote, &["a", "b"]).await;
         self.report(DeviceConnection::Connected).await;
         common::enter_standby(&mut remote).await;
@@ -593,7 +593,7 @@ impl Waiting {
     }
 }
 
-async fn send_on(remote: &mut RemoteSimulator, entity: &str) -> u32 {
+async fn send_on(remote: &mut TestRemote, entity: &str) -> u32 {
     let command = json!({ "entity_id": entity, "cmd_id": "on" });
     remote
         .send_request("entity_command", Some(command))
@@ -639,7 +639,7 @@ async fn a_command_runs_when_the_wait_for_its_device_runs_out() {
 async fn a_command_for_an_unreachable_device_or_without_a_wait_runs_at_once() {
     // Unreachable while a Remote uses it: no wait.
     let tv = Waiting::start(Duration::from_millis(1500)).await;
-    let mut remote = RemoteSimulator::connect(tv.driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(tv.driver.addr).await.unwrap();
     subscribe(&mut remote, &["a"]).await;
     tv.report(DeviceConnection::Unreachable).await;
     let start = std::time::Instant::now();

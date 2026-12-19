@@ -3890,7 +3890,10 @@ mod tests {
             }))
         };
         let reported = json!({ "connection": "x", "state": "Connecting" });
-        assert_eq!(report(&mut core, Connecting), std::slice::from_ref(&reported));
+        assert_eq!(
+            report(&mut core, Connecting),
+            std::slice::from_ref(&reported)
+        );
         // The same state again is a report as well.
         assert_eq!(report(&mut core, Connecting), [reported]);
     }
