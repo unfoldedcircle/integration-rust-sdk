@@ -11,6 +11,11 @@ _Changes in the next release_
 
 ### Added
 
+- `ArtworkStore::keep(source)` loads an image now and keeps it until the driver removes it, for an image the driver
+  cannot download again. It replaces the image of its key in all sizes, is never removed to make room, and stays over
+  a restart, in `kept` in the cache directory, within `ArtworkConfig::kept_size_mb` (10 by default). A source with the
+  key finds it. `ArtworkStore::remove(key)` removes the image of one key, kept or cached, and `clear` removes the kept
+  images of its scope as well (#193).
 - `DeviceSetup::action_applies(&self, action, device)`: an own menu action for a device applies only to some of the
   configured devices. The device page lists only those, and the menu leaves the action out when it applies to none.
   The default is `true` (#194).
