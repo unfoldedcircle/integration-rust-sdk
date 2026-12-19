@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-8a53d05e.js";
+            window.path_to_searchindex_js = "../searchindex-e967f59a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ef63b970.js"></script>
@@ -503,12 +503,12 @@ original wording in another language.</li>
 <code>InputValues</code>, as the tests of <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/setup_receiver.rs"><code>setup_receiver</code></a> do.</li>
 <li><strong>The driver’s part</strong> (<code>discover</code>, <code>pair</code>, the own actions) runs with a <code>SetupScript</code>, which answers the pages from a
 script; see <a href="../testing.html#the-drivers-part-of-a-setup-setupscript">Testing a driver</a>.</li>
-<li><strong>The whole flow</strong> runs against <code>RemoteSimulator</code> of the crate <code>ucr-integration-testing</code>, which plays the Remote. Start
-the driver with the flow on a free local port, connect the simulator, and run the setup with <code>start_setup</code>, or send its messages yourself.
+<li><strong>The whole flow</strong> runs against <code>TestRemote</code> of the crate <code>ucr-integration-testing</code>, which plays the Remote. Start
+the driver with the flow on a free local port, connect the test client, and run the setup with <code>start_setup</code>, or send its messages yourself.
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/device_setup.rs"><code>tests/device_setup.rs</code></a> tests the standard flow this way, and
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/setup.rs"><code>tests/setup.rs</code></a> own flows. Keep the store of the test in a directory
 of its own (<code>DeviceStore::with(ConfigStore::at(path))</code>). A page that moves on by itself may take longer than the
-simulator waits by default: set a longer wait with <code>RemoteSimulator::builder(addr).timeout(…)</code>.</li>
+test client waits by default: set a longer wait with <code>TestRemote::builder(addr).timeout(…)</code>.</li>
 </ul>
 <p>The messages of a setup:</p>
 <div class="table-wrapper">

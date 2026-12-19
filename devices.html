@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8a53d05e.js";
+            window.path_to_searchindex_js = "searchindex-e967f59a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -587,13 +587,13 @@ dropped: the file and the list always agree. A store is cheap to clone; the clon
 a whole, so after a crash the file has the old or the new content. It keeps nothing in memory and doesn’t lock: let one
 task own it.</p>
 <h2 id="testing"><a class="header" href="#testing">Testing</a></h2>
-<p>A device is tested without a Remote and without the device, with the simulated Remote of
-<a href="testing.html#the-simulated-remote">Testing a driver</a>. Subscribe to an entity of the device to make it wanted, and send
+<p>A device is tested without a Remote and without the device, with the test client of
+<a href="testing.html#the-test-client">Testing a driver</a>. Subscribe to an entity of the device to make it wanted, and send
 <code>enter_standby</code>, <code>exit_standby</code>, <code>connect</code> or <code>disconnect</code> to change that. From
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/devices.rs"><code>tests/devices.rs</code></a>:</p>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
 </span><span class="boring">fn main() {
-</span>let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+</span>let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 subscribe(&amp;mut remote, &amp;["a"]).await;
 expect_wanted(&amp;mut wanted, true).await;
 

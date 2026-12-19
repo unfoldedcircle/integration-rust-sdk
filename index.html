@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8a53d05e.js";
+            window.path_to_searchindex_js = "searchindex-e967f59a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -198,7 +198,7 @@ and searching media.</li>
 <li><a href="setup/index.html">The setup flow</a>: how a setup runs on the Remote, the standard flow, the examples and the reference.</li>
 <li><a href="porting.html">Porting from Python or Node.js</a>: what a driver did there, and what to do instead.</li>
 <li><a href="testing.html">Testing a driver</a>: test a driver without a Remote and without a device, with a setup script or the
-simulated Remote.</li>
+test client in the Remote’s place.</li>
 <li><a href="logging.html">Logging and debugging</a>: the log output, its levels, the level at runtime, and tracing the messages.</li>
 <li><a href="packaging.html">Packaging and running a driver</a>: <code>driver.json</code>, the archive for the Remote, the environment
 variables, mDNS, TLS and shutdown.</li>
@@ -206,7 +206,7 @@ variables, mDNS, TLS and shutdown.</li>
 <p>The crates:</p>
 <ul>
 <li><code>ucr-integration</code>: the library for the driver.</li>
-<li><code>ucr-integration-testing</code>: a simulated Remote for testing a driver without a device.</li>
+<li><code>ucr-integration-testing</code>: a scripted test client in the Remote’s place, for testing a driver without a device.</li>
 </ul>
 <p>The source is on <a href="https://github.com/unfoldedcircle/integration-rust-sdk">GitHub</a>.</p>
 

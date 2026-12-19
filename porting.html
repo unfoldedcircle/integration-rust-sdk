@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8a53d05e.js";
+            window.path_to_searchindex_js = "searchindex-e967f59a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -281,7 +281,7 @@ not know are ignored.</p>
 <tr><td>A page that waits for a button press on the device, with a loop that polls</td><td><code>SetupUi::wait_for</code> in the standard flow, <code>SetupContext::wait_for</code> in an own flow</td></tr>
 <tr><td>Its own log setup for the systemd journal</td><td><code>logging::init</code></td></tr>
 <tr><td>A debug option in its setup</td><td><code>DeviceSetupFlow::with_log_level</code>, or <code>LogHandle::override_field</code> with <code>override_from_field</code> in an own flow; <code>LogHandle::with_driver_targets</code> for debug of the driver only</td></tr>
-<tr><td>A test client that plays the Remote</td><td><code>RemoteSimulator</code> of the crate <code>ucr-integration-testing</code>, see <a href="testing.html">Testing a driver</a></td></tr>
+<tr><td>A test client that plays the Remote</td><td><code>TestRemote</code> of the crate <code>ucr-integration-testing</code>, see <a href="testing.html">Testing a driver</a></td></tr>
 </tbody>
 </table>
 </div>

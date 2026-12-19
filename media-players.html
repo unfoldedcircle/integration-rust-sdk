@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8a53d05e.js";
+            window.path_to_searchindex_js = "searchindex-e967f59a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -497,7 +497,7 @@ browse.media_id = Some("album-7".into());
 assert_eq!(browse.paging, Paging::new(1, 10));
 assert_eq!(SearchRequest::new("blue").query, "blue");
 <span class="boring">}</span></code></pre>
-<p>To test what a Remote gets, run the driver against <code>RemoteSimulator</code>, as <a href="testing.html">Testing a driver</a> shows.
+<p>To test what a Remote gets, run the driver against <code>TestRemote</code>, as <a href="testing.html">Testing a driver</a> shows.
 <code>browse_media</code> and <code>search_media</code> are requests; the answers are <code>media_browse</code> and <code>media_search</code>. From
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/media.rs"><code>tests/media.rs</code></a>,
 where <code>browse</code> is a helper of the test that adds the entity id to the data:</p>

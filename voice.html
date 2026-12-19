@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8a53d05e.js";
+            window.path_to_searchindex_js = "searchindex-e967f59a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -397,8 +397,8 @@ format that does not exist, with 400, and any other command for the entity with 
 handler called.</p>
 <p>When the Remote that started a session sends <code>voice_start</code> for the same entity again, the running session is aborted
 without events, a warning is logged, and the new session starts.</p>
-<h2 id="testing-with-the-simulator"><a class="header" href="#testing-with-the-simulator">Testing with the simulator</a></h2>
-<p><code>RemoteSimulator</code> of <code>ucr-integration-testing</code> plays the Remote, see <a href="testing.html">Testing a driver</a>. A voice session is
+<h2 id="testing-with-the-test-client"><a class="header" href="#testing-with-the-test-client">Testing with the test client</a></h2>
+<p><code>TestRemote</code> of <code>ucr-integration-testing</code> plays the Remote, see <a href="testing.html">Testing a driver</a>. A voice session is
 a <code>voice_start</code> command, and then the audio as binary messages:</p>
 <div class="table-wrapper">
 <table>

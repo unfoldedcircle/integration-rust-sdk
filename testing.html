@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8a53d05e.js";
+            window.path_to_searchindex_js = "searchindex-e967f59a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -184,7 +184,7 @@
 <li><strong>A command handler</strong> runs with a test handle of its entity, which keeps the updates the handler reports.</li>
 <li><strong>The pages of a setup</strong> are answered by a <code>SetupScript</code>, so the driver’s <code>discover</code>, <code>pair</code> and actions run in a unit
 test.</li>
-<li><strong>The whole driver</strong> runs against <code>RemoteSimulator</code> of the crate <code>ucr-integration-testing</code>, which plays the Remote.</li>
+<li><strong>The whole driver</strong> runs against <code>TestRemote</code> of the crate <code>ucr-integration-testing</code>, which plays the Remote.</li>
 </ul>
 <h2 id="declared-settings-pages"><a class="header" href="#declared-settings-pages">Declared settings pages</a></h2>
 <p><code>settings_form</code> and <code>apply_settings</code> of a <code>DeviceSetup</code> are plain functions, so they are tested without a Remote.
@@ -317,10 +317,15 @@ conversation, <code>SetupUi::answers</code>), <code>language("de")</code>, <code
 <code>SetupUi::text</code>. <code>shown()</code> returns the pages shown so far, each with its <code>id</code>, <code>title</code>, <code>error</code>, <code>is_confirmation</code> and
 <code>fields</code>.</p>
 <p>Discovery finds nothing in a script, and <code>SetupContext::integration</code> is a handle to no running driver: its calls fail.
-For those, run the driver against the simulated Remote.</p>
-<h2 id="the-simulated-remote"><a class="header" href="#the-simulated-remote">The simulated Remote</a></h2>
-<p><code>RemoteSimulator</code> connects to the driver over WebSocket, sends requests and events, and returns what the driver sends.
-Messages are <code>serde_json::Value</code>s in the form they have on the wire, so a test checks exactly what a Remote would get.</p>
+For those, run the driver against the test client.</p>
+<h2 id="the-test-client"><a class="header" href="#the-test-client">The test client</a></h2>
+<p><code>TestRemote</code> is a scripted test client in the Remote’s place. It connects to the driver over WebSocket, sends the
+requests and events a test tells it to, in the order and at the time the test chooses, and returns what the driver
+sends. Messages are <code>serde_json::Value</code>s in the form they have on the wire, so a test checks exactly what a Remote would
+get.</p>
+<p>It is not the Core Simulator, which runs the Remote’s own software. It does not reproduce the Remote’s behaviour or
+timing: it has no UI, no keep-alive or repeat timing of its own, and it waits for an answer only when the test does. A
+test shows what the driver does with the messages the test sends, not what a Remote sends.</p>
 <p>Add it as a development dependency, next to the library:</p>
 <pre><code class="language-toml">[dependencies]
 ucr-integration = { git = "https://github.com/unfoldedcircle/integration-rust-sdk" }
@@ -351,11 +356,11 @@ tokio::spawn(integration.run_until(std::future::pending()));
 <code>UC_INTEGRATION_HTTP_PORT</code>) don’t change them. Other settings are still read from the environment of the shell that runs
 the tests, <code>UC_SETUP_TIMEOUT</code> for example.</p>
 <h3 id="talk-to-it-as-a-remote"><a class="header" href="#talk-to-it-as-a-remote">Talk to it as a Remote</a></h3>
-<p><code>RemoteSimulator::connect</code> connects and waits until the driver has authenticated it. <code>request</code> sends a request and
+<p><code>TestRemote::connect</code> connects and waits until the driver has authenticated it. <code>request</code> sends a request and
 returns the response to it; <code>expect_event</code> returns the next event with that name:</p>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
 </span><span class="boring">fn main() {
-</span>let mut remote = RemoteSimulator::connect(addr).await.unwrap();
+</span>let mut remote = TestRemote::connect(addr).await.unwrap();
 
 // What a Remote does at the start of a session: subscribe, then read the states.
 let subscribe = json!({ "entity_ids": ["switch.lamp"] });
@@ -370,7 +375,7 @@ let change = remote.expect_event("entity_change").await.unwrap();
 assert_eq!(change["msg_data"]["attributes"]["state"], "ON");
 <span class="boring">}</span></code></pre>
 <p>Other messages that arrive meanwhile are kept for the following calls, so a test doesn’t depend on their order. The
-simulator also answers the driver’s requests for the version, the supported entity types and the localization of the
+test client also answers the driver’s requests for the version, the supported entity types and the localization of the
 Remote, and answers pings.</p>
 <div class="table-wrapper">
 <table>
@@ -390,7 +395,7 @@ Remote, and answers pings.</p>
 </tbody>
 </table>
 </div>
-<p><code>RemoteSimulator::builder(addr)</code> changes how the simulator connects and answers, then <code>connect()</code>:</p>
+<p><code>TestRemote::builder(addr)</code> changes how the test client connects and answers, then <code>connect()</code>:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -400,8 +405,8 @@ Remote, and answers pings.</p>
 <tr><td><code>header_token(token)</code></td><td>sends the token of a driver that requires one</td></tr>
 <tr><td><code>manual_authentication()</code></td><td>leaves the first message, <code>authentication</code>, to the test</td></tr>
 <tr><td><code>manual_answers()</code></td><td>leaves the driver’s requests to the test</td></tr>
-<tr><td><code>api_version</code>, <code>core_version</code>, <code>os_version</code></td><td>the versions the simulator reports</td></tr>
-<tr><td><code>timeout(duration)</code></td><td>how long each call waits, 2 seconds by default; then it fails with <code>SimulatorError::Timeout</code></td></tr>
+<tr><td><code>api_version</code>, <code>core_version</code>, <code>os_version</code></td><td>the versions the test client reports</td></tr>
+<tr><td><code>timeout(duration)</code></td><td>how long each call waits, 2 seconds by default; then it fails with <code>TestRemoteError::Timeout</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -454,12 +459,12 @@ that reported nothing. A test that depends on what the Remote reports, such as t
 sends two requests first, for example <code>get_driver_version</code> twice.</li>
 <li><strong>The current state needs a read first.</strong> A subscription sends the current state of its entities only after the
 Remote has read the states with <code>get_entity_states</code> in this session.</li>
-<li><strong>A page that moves on by itself</strong> may take longer than the simulator waits by default: set a longer <code>timeout</code>.</li>
+<li><strong>A page that moves on by itself</strong> may take longer than the test client waits by default: set a longer <code>timeout</code>.</li>
 <li><strong>A test of a long timeout</strong> skips the wait with Tokio’s paused clock. The crate documentation of
 <code>ucr-integration-testing</code> has an example.</li>
 </ul>
 <p>The <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration-testing/README.md">README of the crate</a>
-has a whole first test. The tests of the library use the simulator for every part of the API: see
+has a whole first test. The tests of the library use the test client for every part of the API: see
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/tree/main/crates/ucr-integration/tests">crates/ucr-integration/tests</a>,
 for example <code>setup.rs</code> for a setup flow, <code>voice.rs</code> for a voice session and <code>entities.rs</code> for subscriptions and
 updates.</p>
