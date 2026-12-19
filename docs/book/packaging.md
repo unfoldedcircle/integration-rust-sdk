@@ -162,6 +162,7 @@ These are set in code only:
 | Method | Default | What |
 |---|---|---|
 | `command_timeout` | 10 seconds | how long a command may take, the wait behind other commands of its device included |
+| `connect_wait` | 1.5 seconds | how long a command waits for its device to connect, see [Devices](devices.md#connection-states); zero for not at all |
 | `heartbeat` | 20 s interval, 40 s timeout | the ping to a Remote, and when a silent connection is closed |
 | `max_message_size` | 256 KiB | the largest message a Remote may send |
 | `max_connections` | 10 | how many connections may be open at once |

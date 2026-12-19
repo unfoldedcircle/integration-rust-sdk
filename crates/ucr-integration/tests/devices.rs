@@ -530,3 +530,129 @@ async fn a_large_device_that_becomes_unreachable_keeps_the_remote_connected() {
     let response = remote.request("get_driver_version", None).await.unwrap();
     assert_eq!(response["code"], 200);
 }
+
+/// A device `tv` with the switches `a` and `b`, whose handler logs each command with whether
+/// the test had reported the device connected when the handler was called.
+struct Waiting {
+    driver: Driver,
+    device: DeviceHandle,
+    connected: Arc<std::sync::atomic::AtomicBool>,
+    handled: Arc<Mutex<Vec<(String, bool)>>>,
+}
+
+impl Waiting {
+    async fn start(connect_wait: Duration) -> Self {
+        let driver = Driver::start_with(|builder| builder.connect_wait(connect_wait)).await;
+        let device = driver.handle.add_device("tv").await.unwrap();
+        let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        for id in ["a", "b"] {
+            let (connected, handled) = (connected.clone(), handled.clone());
+            let handler = move |entity: EntityHandle<Switch>, _: SwitchCommand| {
+                let connected = connected.load(std::sync::atomic::Ordering::SeqCst);
+                handled
+                    .lock()
+                    .unwrap()
+                    .push((entity.id().to_owned(), connected));
+                async { Ok::<(), CommandError>(()) }
+            };
+            device
+                .add_entity(Switch::entity(id, id), handler)
+                .await
+                .unwrap();
+        }
+        Self {
+            driver,
+            device,
+            connected,
+            handled,
+        }
+    }
+
+    /// Reports the connection, after the flag that the handler reads.
+    async fn report(&self, connection: DeviceConnection) {
+        let connected = connection == DeviceConnection::Connected;
+        (self.connected).store(connected, std::sync::atomic::Ordering::SeqCst);
+        self.device.set_connection(connection).await.unwrap();
+    }
+
+    /// A Remote that used the device, which was connected, and is now in standby with the
+    /// device disconnected, as a supervisor leaves it.
+    async fn remote_in_standby(&self) -> RemoteSimulator {
+        let mut remote = RemoteSimulator::connect(self.driver.addr).await.unwrap();
+        subscribe(&mut remote, &["a", "b"]).await;
+        self.report(DeviceConnection::Connected).await;
+        common::enter_standby(&mut remote).await;
+        self.report(DeviceConnection::Disconnected).await;
+        common::drain(&mut remote).await;
+        remote
+    }
+
+    fn handled(&self) -> Vec<(String, bool)> {
+        self.handled.lock().unwrap().clone()
+    }
+}
+
+async fn send_on(remote: &mut RemoteSimulator, entity: &str) -> u32 {
+    let command = json!({ "entity_id": entity, "cmd_id": "on" });
+    remote
+        .send_request("entity_command", Some(command))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_command_in_standby_waits_until_its_device_is_connected() {
+    let tv = Waiting::start(Duration::from_millis(1500)).await;
+    let mut remote = tv.remote_in_standby().await;
+    let first = send_on(&mut remote, "a").await;
+    let second = send_on(&mut remote, "b").await;
+    // The supervisor's attempt after the wake.
+    tokio::time::sleep(SILENCE).await;
+    tv.report(DeviceConnection::Connecting).await;
+    tokio::time::sleep(SILENCE).await;
+    assert!(tv.handled().is_empty());
+    tv.report(DeviceConnection::Connected).await;
+    for id in [first, second] {
+        let response = remote.expect_response(id).await.unwrap();
+        assert_eq!(response["code"], 200, "{response}");
+    }
+    // In order, and both after the connection.
+    let handled = [("a".to_owned(), true), ("b".to_owned(), true)];
+    assert_eq!(tv.handled(), handled);
+}
+
+#[tokio::test]
+async fn a_command_runs_when_the_wait_for_its_device_runs_out() {
+    let tv = Waiting::start(Duration::from_millis(300)).await;
+    let mut remote = tv.remote_in_standby().await;
+    let start = std::time::Instant::now();
+    let id = send_on(&mut remote, "a").await;
+    tv.report(DeviceConnection::Connecting).await;
+    let response = remote.expect_response(id).await.unwrap();
+    assert_eq!(response["code"], 200, "{response}");
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert_eq!(tv.handled(), [("a".to_owned(), false)]);
+}
+
+#[tokio::test]
+async fn a_command_for_an_unreachable_device_or_without_a_wait_runs_at_once() {
+    // Unreachable while a Remote uses it: no wait.
+    let tv = Waiting::start(Duration::from_millis(1500)).await;
+    let mut remote = RemoteSimulator::connect(tv.driver.addr).await.unwrap();
+    subscribe(&mut remote, &["a"]).await;
+    tv.report(DeviceConnection::Unreachable).await;
+    let start = std::time::Instant::now();
+    let id = send_on(&mut remote, "a").await;
+    remote.expect_response(id).await.unwrap();
+    assert!(start.elapsed() < Duration::from_millis(500));
+
+    // A wait of zero: a command in standby runs at once.
+    let tv = Waiting::start(Duration::ZERO).await;
+    let mut remote = tv.remote_in_standby().await;
+    let start = std::time::Instant::now();
+    let id = send_on(&mut remote, "a").await;
+    remote.expect_response(id).await.unwrap();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert_eq!(tv.handled(), [("a".to_owned(), false)]);
+}

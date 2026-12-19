@@ -161,6 +161,20 @@ that connects at once doesn't make its entities unavailable for a moment each ti
 An entity can also report `Unavailable` as its own state while its device is connected: for example a zone of a
 receiver that is switched off at the mains.
 
+**A command waits while its device connects.** A button press that wakes a Remote from standby sends its command
+before the Remote says it is awake. The library ends the standby, the device becomes wanted, and the driver starts to
+connect, but the command would reach the handler before the connection is there. So the library holds a command while
+the connection of its device is being made: the driver has reported a connection of the device before, the device is
+not `Connected`, and it is `Connecting` while a Remote uses it, or the command woke it. The handler gets the command
+once the driver reports another state than `Connecting`, or when the wait has run out, and answers as always. The
+later commands of the device wait behind it, in order.
+
+`IntegrationBuilder::connect_wait` sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
+timeout; zero turns it off. It counts toward `command_timeout`. A device that is `Unreachable` or `Disconnected`
+without a wake, and a device whose driver never reports a connection, don't hold commands. A driver that reports
+`Connecting` must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
+time.
+
 ## The supervisor
 
 A `Supervisor` runs the connect function of the driver while the device is wanted, reports the connection of the

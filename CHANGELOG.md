@@ -11,6 +11,11 @@ _Changes in the next release_
 
 ### Added
 
+- A command waits while its device connects: when the driver has reported a connection of the device before, the
+  device is not connected, and it is connecting while a Remote uses it or the command woke it, as a button press that
+  wakes a Remote from standby does. The handler gets the command once the device reports another state than
+  `Connecting`, or after `IntegrationBuilder::connect_wait`, 1.5 seconds by default; zero turns it off. A request that
+  ends a standby tells the driver of the wake before its command reaches the handler (#192).
 - Artwork downloads ask well-known media servers for the image at the size the library needs: built-in size rules for
   Plex transcode URLs, Jellyfin and Emby image URLs, the size suffix of Google's image servers and YouTube `sddefault`
   thumbnails, on by default. A driver adds its own with `ArtworkConfig::size_rule` (a `SizeRule` or a closure) and turns
