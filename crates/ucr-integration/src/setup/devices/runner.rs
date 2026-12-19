@@ -258,7 +258,12 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
             .filter(|(_, offered)| *offered)
             .map(|(id, _)| ((*id).to_owned(), self.text(&format!("menu.{id}"))))
             .collect();
-        let own = own_actions(flow.setup.menu_actions(), configured, expert);
+        let mut own = own_actions(flow.setup.menu_actions(), configured, expert);
+        // An action for a device needs a device it applies to.
+        own.retain(|action| {
+            !action.for_device
+                || (devices.iter()).any(|device| flow.setup.action_applies(&action.id, device))
+        });
         actions.extend(own.iter().map(|a| (a.id.clone(), a.label.clone())));
         #[cfg(feature = "logging")]
         let log_level = expert && flow.log.is_some();
@@ -321,7 +326,7 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
     }
 
     /// The device for the action of the menu: a page with the configured devices, those with
-    /// settings to configure, or none if there is one.
+    /// settings to configure or that an own action applies to, or none if there is one.
     async fn device(&mut self) -> Result<Event, SetupError> {
         let flow = self.flow;
         let Some(action) = self.device_action.take() else {
@@ -330,8 +335,12 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
         let mut devices = flow.devices.all();
         // The copy the setup works on, for `merge`.
         self.before = Some(devices.clone());
-        if matches!(action, DeviceAction::Configure) {
-            devices.retain(|device| self.configurable(device));
+        match &action {
+            DeviceAction::Configure => devices.retain(|device| self.configurable(device)),
+            DeviceAction::Own(own) => {
+                devices.retain(|device| flow.setup.action_applies(&own.id, device));
+            }
+            DeviceAction::Remove => {}
         }
         // A removal is confirmed on the page, also with one device.
         let remove = matches!(action, DeviceAction::Remove);

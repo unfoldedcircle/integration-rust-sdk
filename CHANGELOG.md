@@ -11,6 +11,9 @@ _Changes in the next release_
 
 ### Added
 
+- `DeviceSetup::action_applies(&self, action, device)`: an own menu action for a device applies only to some of the
+  configured devices. The device page lists only those, and the menu leaves the action out when it applies to none.
+  The default is `true` (#194).
 - `DeviceStore::settled()` waits until each follower of the list (`changes()`) has applied it: has asked for its next
   change, and there was none. The standard setup flow waits for it, at most 5 seconds, before it ends a setup that
   changed the list, so that a Remote that asks for the entities when the setup ends finds those of a new device (#183).
