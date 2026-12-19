@@ -63,6 +63,7 @@ update is expected:
 | `media_id(id)`, `media_type(type)` | the id the device knows the media by, and its type, such as `music`, `video`, `movie` or `tv_show` |
 | `image_url(url)` | the image of the media: a URL the Remote can fetch, or a data URI with a base64 image; prefer a URL |
 | `image_url_small`, `image_url_medium`, `image_url_large` | the image in several sizes, instead of `image_url` |
+| `artwork(&artwork)` | the image the library loaded, scaled and serves, see [Artwork](artwork.md) |
 | `repeat(mode)`, `shuffle(bool)` | `RepeatMode::Off`, `All` or `One`, and shuffle |
 | `source(name)`, `source_list(names)` | the selected input source, and the ones that can be selected |
 | `sound_mode(name)`, `sound_mode_list(names)` | the selected sound mode, and the ones that can be selected |
@@ -131,7 +132,8 @@ against the features of the entity: a handler answers what it does not support w
 A command id that is not a command of the Integration API reaches the handler as `Simple`, with its name. This is how
 the commands of `with_simple_commands` arrive. A name has uppercase letters, digits and the characters
 `/_.:+#*°@%()?-`; the Integration API states up to 20 characters, and the library takes a longer name, up to 60, with
-a warning. Since any unknown id arrives as `Simple`, answer a name the driver does not know with `NotImplemented`.
+a warning: one per entity, logged again only when its long names change. Since any unknown id arrives as `Simple`,
+answer a name the driver does not know with `NotImplemented`.
 From [`tests/media.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/media.rs):
 
 ```rust
@@ -311,7 +313,8 @@ let album = MediaItem::new("album-7", "Kind of Blue")
     .playable();
 ```
 
-`browsable`, `playable` and `searchable` say what the Remote can do with the item. `media_class` chooses how the
+A device whose thumbnails the Remote cannot reach directly sets `artwork` instead, often with deferred artwork, see
+[Artwork](artwork.md). `browsable`, `playable` and `searchable` say what the Remote can do with the item. `media_class` chooses how the
 Remote shows it, such as `album`, `directory` or `track`. `media_type` comes back with the id when the item is browsed
 or played. `subtitle` and `duration` are optional too.
 
@@ -393,7 +396,7 @@ assert_eq!(browse.paging, Paging::new(1, 10));
 assert_eq!(SearchRequest::new("blue").query, "blue");
 ```
 
-To test what a Remote gets, run the driver against `RemoteSimulator`, as [Testing a driver](testing.md) shows.
+To test what a Remote gets, run the driver against `TestRemote`, as [Testing a driver](testing.md) shows.
 `browse_media` and `search_media` are requests; the answers are `media_browse` and `media_search`. From
 [`tests/media.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/media.rs),
 where `browse` is a helper of the test that adds the entity id to the data:

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tracing_subscriber::fmt::MakeWriter;
+use ucr_integration::Text;
 use ucr_integration::config::{
     ConfigStore, DeviceChange, DeviceChanges, DeviceConfig, DeviceStore,
 };
@@ -21,7 +22,7 @@ use ucr_integration::setup::{
     Candidate, Confirmation, DeviceSetup, DeviceSetupFlow, Field, Form, InputValues, MenuAction,
     Search, SearchContext, SettingsContext, SetupError, SetupUi,
 };
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Tv {
@@ -102,6 +103,8 @@ struct TvSetup {
     own_address: bool,
     /// The own actions of the menu.
     actions: Vec<MenuAction>,
+    /// The ids of the TVs that need to be paired again.
+    unpaired: Vec<String>,
 }
 
 impl Default for TvSetup {
@@ -119,6 +122,7 @@ impl Default for TvSetup {
                 MenuAction::for_device("repair", "Pair again"),
                 MenuAction::new("info", "Information"),
             ],
+            unpaired: Vec::new(),
         }
     }
 }
@@ -341,6 +345,23 @@ impl DeviceSetup for TvSetup {
         }
     }
 
+    async fn check_restore(&self, devices: &[Tv]) -> Result<(), SetupError> {
+        // Port 1 stands for what only the driver can tell, such as a key that does not load.
+        match devices.iter().find(|tv| tv.port == 1) {
+            Some(tv) => Err(SetupError::invalid_input(format!(
+                "{}: the port is not valid.",
+                tv.name
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    fn attention(&self, tv: &Tv) -> Option<Text> {
+        self.unpaired
+            .contains(&tv.id)
+            .then(|| Text::en("Pair again").with("de", "Erneut koppeln"))
+    }
+
     fn merge(&self, before: Option<&Tv>, stored: &Tv, edited: Tv) -> Tv {
         let before = before.map(|tv| tv.address.as_str());
         self.called(format!("merge {}", before.unwrap_or("none")));
@@ -412,8 +433,8 @@ async fn setup_with_flow(
 }
 
 impl Setup {
-    async fn remote(&self) -> RemoteSimulator {
-        RemoteSimulator::connect(self.driver.addr).await.unwrap()
+    async fn remote(&self) -> TestRemote {
+        TestRemote::connect(self.driver.addr).await.unwrap()
     }
 
     async fn change(&mut self) -> DeviceChange<Tv> {
@@ -428,23 +449,23 @@ impl Setup {
 }
 
 /// The data of the next `driver_setup_change` event.
-async fn setup_event(remote: &mut RemoteSimulator) -> Value {
+async fn setup_event(remote: &mut TestRemote) -> Value {
     let event = remote.expect_event("driver_setup_change").await.unwrap();
     event["msg_data"].clone()
 }
 
 /// Starts a normal setup: the box of the advanced setup on the intro page is not ticked.
-async fn start(remote: &mut RemoteSimulator, reconfigure: bool) {
+async fn start(remote: &mut TestRemote, reconfigure: bool) {
     start_with(remote, reconfigure, json!({ "uc.expert": "false" })).await;
 }
 
 /// Starts an advanced setup: the box on the intro page is ticked.
-async fn start_advanced(remote: &mut RemoteSimulator, reconfigure: bool) {
+async fn start_advanced(remote: &mut TestRemote, reconfigure: bool) {
     start_with(remote, reconfigure, json!({ "uc.expert": "true" })).await;
 }
 
 /// Chooses to enter the address on the advanced page, and enters it.
-async fn enter_address(remote: &mut RemoteSimulator, address: &str) {
+async fn enter_address(remote: &mut TestRemote, address: &str) {
     assert_eq!(page(remote).await.0, "Advanced setup");
     answer(remote, json!({ "uc.mode": "address" })).await;
     assert_eq!(page(remote).await.0, "Address of the device");
@@ -452,14 +473,14 @@ async fn enter_address(remote: &mut RemoteSimulator, address: &str) {
 }
 
 /// Starts an advanced first setup with the device at the address.
-async fn start_at(remote: &mut RemoteSimulator, address: &str) {
+async fn start_at(remote: &mut TestRemote, address: &str) {
     start_advanced(remote, false).await;
     enter_address(remote, address).await;
 }
 
 /// Starts an advanced later setup whose menu action, `add` or `reset`, sets up the device at
 /// the address.
-async fn menu_at(remote: &mut RemoteSimulator, action: &str, address: &str) {
+async fn menu_at(remote: &mut TestRemote, action: &str, address: &str) {
     start_advanced(remote, true).await;
     assert_eq!(page(remote).await.0, "Configuration mode");
     answer(remote, json!({ "uc.action": action })).await;
@@ -467,7 +488,7 @@ async fn menu_at(remote: &mut RemoteSimulator, action: &str, address: &str) {
 }
 
 /// Starts a setup with the values of the intro page.
-async fn start_with(remote: &mut RemoteSimulator, reconfigure: bool, first_page: Value) {
+async fn start_with(remote: &mut TestRemote, reconfigure: bool, first_page: Value) {
     let data = json!({ "reconfigure": reconfigure, "setup_data": first_page });
     let response = remote.request("setup_driver", Some(data)).await.unwrap();
     assert_eq!(response["code"], 200);
@@ -494,20 +515,20 @@ fn fields(event: &Value) -> (String, Value) {
 }
 
 /// The next page, which has no error: its title and fields, see [`fields`].
-async fn page(remote: &mut RemoteSimulator) -> (String, Value) {
+async fn page(remote: &mut TestRemote) -> (String, Value) {
     let event = setup_event(remote).await;
     assert_eq!(event["error"], Value::Null, "{event}");
     fields(&event)
 }
 
 /// The next page, shown again with an error: its title and the English message.
-async fn rejected_page(remote: &mut RemoteSimulator) -> (String, Value) {
+async fn rejected_page(remote: &mut TestRemote) -> (String, Value) {
     let event = setup_event(remote).await;
     assert_eq!(event["error"], "INVALID_INPUT", "{event}");
     (fields(&event).0, event["error_message"]["en"].clone())
 }
 
-async fn answer(remote: &mut RemoteSimulator, values: Value) {
+async fn answer(remote: &mut TestRemote, values: Value) {
     let data = json!({ "input_values": values });
     let response = remote
         .request("set_driver_user_data", Some(data))
@@ -516,7 +537,7 @@ async fn answer(remote: &mut RemoteSimulator, values: Value) {
     assert_eq!(response["code"], 200, "{response}");
 }
 
-async fn confirm(remote: &mut RemoteSimulator) {
+async fn confirm(remote: &mut TestRemote) {
     let data = json!({ "confirm": true });
     let response = remote
         .request("set_driver_user_data", Some(data))
@@ -526,7 +547,7 @@ async fn confirm(remote: &mut RemoteSimulator) {
 }
 
 /// Chooses the device on the device page, after checking its title and devices.
-async fn device(remote: &mut RemoteSimulator, title: &str, devices: Value, chosen: &str) {
+async fn device(remote: &mut TestRemote, title: &str, devices: Value, chosen: &str) {
     assert_eq!(
         page(remote).await,
         (title.to_owned(), json!({ "uc.device": devices }))
@@ -535,24 +556,24 @@ async fn device(remote: &mut RemoteSimulator, title: &str, devices: Value, chose
 }
 
 /// Answers the pairing with the right PIN.
-async fn paired(remote: &mut RemoteSimulator) {
+async fn paired(remote: &mut TestRemote) {
     assert_eq!(page(remote).await.0, "Pairing");
     answer(remote, json!({ "pin": "1234" })).await;
 }
 
 /// Answers the settings page `connection` with the values a TV has.
-async fn settings_kept(remote: &mut RemoteSimulator) {
+async fn settings_kept(remote: &mut TestRemote) {
     connection(remote, "1").await;
 }
 
 /// Answers the settings page `connection` with the volume step.
-async fn connection(remote: &mut RemoteSimulator, volume_step: &str) {
+async fn connection(remote: &mut TestRemote, volume_step: &str) {
     assert_eq!(page(remote).await.0, "Connection");
     let values = json!({ "volume_step": volume_step, "port": "8080" });
     answer(remote, values).await;
 }
 
-async fn result(remote: &mut RemoteSimulator) -> Value {
+async fn result(remote: &mut TestRemote) -> Value {
     let event = setup_event(remote).await;
     assert_eq!(event["event_type"], "STOP", "{event}");
     let error = event.get("error").cloned().unwrap_or(Value::Null);
@@ -560,7 +581,7 @@ async fn result(remote: &mut RemoteSimulator) -> Value {
 }
 
 /// Aborts the setup, and waits until the driver has seen it.
-async fn abort(remote: &mut RemoteSimulator) {
+async fn abort(remote: &mut TestRemote) {
     let none = Some(json!({ "error": "NONE" }));
     remote.send_event("abort_driver_setup", none).await.unwrap();
     remote.request("get_driver_version", None).await.unwrap();
@@ -1245,7 +1266,7 @@ async fn the_menu_selects_configure_or_add() {
 async fn a_device_changed_to_another_id_takes_the_place_of_the_chosen_one() {
     let mut setup = setup_with(&[tv("1"), tv("2"), tv("3")]).await;
     let mut remote = setup.remote().await;
-    let configure = async |remote: &mut RemoteSimulator, step: &str| {
+    let configure = async |remote: &mut TestRemote, step: &str| {
         start(remote, true).await;
         assert_eq!(page(remote).await.0, "Configuration mode");
         answer(remote, json!({ "uc.action": "configure" })).await;
@@ -1268,6 +1289,44 @@ async fn a_device_changed_to_another_id_takes_the_place_of_the_chosen_one() {
     assert_eq!(setup.change().await, DeviceChange::Removed(tv("2")));
     assert_eq!(setup.change().await, DeviceChange::Added(seven.clone()));
     assert_eq!(setup.devices.all(), [tv("1"), seven, tv("3")]);
+}
+
+/// The items of the dropdown of the next page, with their labels, and its value.
+async fn dropdown(remote: &mut TestRemote) -> (Value, Value) {
+    let event = setup_event(remote).await;
+    let dropdown = &event["require_user_action"]["input"]["settings"][0]["field"]["dropdown"];
+    let items = dropdown["items"].as_array().unwrap();
+    let labels = items.iter().map(|item| json!([item["id"], item["label"]]));
+    (labels.collect(), dropdown["value"].clone())
+}
+
+#[tokio::test]
+async fn a_device_that_needs_attention_is_marked() {
+    let tvs = TvSetup {
+        unpaired: vec!["2".into()],
+        ..TvSetup::default()
+    };
+    let mut setup = setup_with_flow(&[tv("1"), tv("2")], tvs, |flow| flow).await;
+    let mut remote = setup.remote().await;
+    let marked = json!([
+        ["1", { "en": "TV 1 (1)" }],
+        ["2", { "en": "! TV 2 (2): Pair again", "de": "! TV 2 (2): Erneut koppeln" }],
+    ]);
+
+    // An own action for a device: the marked TV shows its reason and is preselected.
+    start(&mut remote, true).await;
+    assert_eq!(page(&mut remote).await.0, "Configuration mode");
+    answer(&mut remote, json!({ "uc.action": "repair" })).await;
+    assert_eq!(dropdown(&mut remote).await, (marked.clone(), json!("2")));
+    abort(&mut remote).await;
+
+    // Configuring or removing: marked, but the first TV stays selected.
+    start(&mut remote, true).await;
+    assert_eq!(page(&mut remote).await.0, "Configuration mode");
+    answer(&mut remote, json!({ "uc.action": "remove" })).await;
+    assert_eq!(dropdown(&mut remote).await, (marked, json!("1")));
+    abort(&mut remote).await;
+    setup.no_change().await;
 }
 
 #[tokio::test]
@@ -1341,7 +1400,7 @@ async fn several_devices_are_set_up_at_once() {
     let mut setup =
         setup_with_flow(&[tv("9")], TvSetup::default(), |flow| flow.select_many()).await;
     let mut remote = setup.remote().await;
-    let choose = async |remote: &mut RemoteSimulator| {
+    let choose = async |remote: &mut TestRemote| {
         start_at(remote, "speakers").await;
         let (title, fields) = page(remote).await;
         assert_eq!(title, "Select your device");
@@ -1398,12 +1457,12 @@ async fn several_devices_are_set_up_at_once() {
 }
 
 /// The page of the restore: the text of its field `config`, and the English error it shows.
-async fn backup_page(remote: &mut RemoteSimulator) -> (String, Value) {
+async fn backup_page(remote: &mut TestRemote) -> (String, Value) {
     text_page(remote, "Restore a backup", "Backup").await
 }
 
 /// The page of the backup or the restore, by its title and the label of its text field.
-async fn text_page(remote: &mut RemoteSimulator, title: &str, label: &str) -> (String, Value) {
+async fn text_page(remote: &mut TestRemote, title: &str, label: &str) -> (String, Value) {
     let event = setup_event(remote).await;
     assert_eq!(event["state"], "WAIT_USER_ACTION", "{event}");
     let input = &event["require_user_action"]["input"];
@@ -1417,7 +1476,7 @@ async fn text_page(remote: &mut RemoteSimulator, title: &str, label: &str) -> (S
 }
 
 /// Opens the backup from the menu of the advanced setup: the text of the devices.
-async fn open_backup(remote: &mut RemoteSimulator) -> String {
+async fn open_backup(remote: &mut TestRemote) -> String {
     start_advanced(remote, true).await;
     assert_eq!(page(remote).await.0, "Configuration mode");
     answer(remote, json!({ "uc.action": "backup" })).await;
@@ -1427,7 +1486,7 @@ async fn open_backup(remote: &mut RemoteSimulator) -> String {
 }
 
 /// Opens the restore from the menu of the advanced setup, with an empty text.
-async fn open_restore(remote: &mut RemoteSimulator) {
+async fn open_restore(remote: &mut TestRemote) {
     start_advanced(remote, true).await;
     assert_eq!(page(remote).await.0, "Configuration mode");
     answer(remote, json!({ "uc.action": "restore" })).await;
@@ -1635,6 +1694,29 @@ async fn a_text_that_is_not_a_backup_changes_nothing() {
     assert_eq!(setup.change().await, DeviceChange::Removed(tv("1")));
 }
 
+#[tokio::test]
+async fn a_backup_the_driver_refuses_changes_nothing() {
+    let mut setup = setup_with(&[tv("1")]).await;
+    let mut remote = setup.remote().await;
+    open_restore(&mut remote).await;
+
+    // Well-formed, but the driver cannot use it: the page again, with its message and the text.
+    let refused = serde_json::to_string(&[tv("2"), Tv { port: 1, ..tv("3") }]).unwrap();
+    answer(&mut remote, json!({ "uc.config": refused })).await;
+    let (text, error) = backup_page(&mut remote).await;
+    assert_eq!(text, refused);
+    assert_eq!(error, "TV 3: the port is not valid.");
+    setup.no_change().await;
+    assert_eq!(setup.devices.all(), [tv("1")]);
+
+    // A backup it accepts replaces the devices.
+    let accepted = serde_json::to_string(&[tv("2")]).unwrap();
+    answer(&mut remote, json!({ "uc.config": accepted })).await;
+    assert_eq!(result(&mut remote).await.to_string(), OK);
+    assert_eq!(setup.change().await, DeviceChange::Removed(tv("1")));
+    assert_eq!(setup.change().await, DeviceChange::Added(tv("2")));
+}
+
 #[cfg(feature = "logging")]
 #[tokio::test]
 async fn the_log_level_is_overridden_and_set_back() {
@@ -1661,7 +1743,7 @@ async fn the_log_level_is_overridden_and_set_back() {
 
     // The last action of the menu of the advanced setup; on its page the default is
     // selected.
-    let open = async |remote: &mut RemoteSimulator| {
+    let open = async |remote: &mut TestRemote| {
         start_advanced(remote, true).await;
         let (_, menu) = page(remote).await;
         assert_eq!(
@@ -2167,7 +2249,7 @@ async fn own_actions_add_or_refuse_a_device() {
     )
     .await;
     let mut remote = setup.remote().await;
-    let run = async |remote: &mut RemoteSimulator, action: &str| {
+    let run = async |remote: &mut TestRemote, action: &str| {
         start(remote, true).await;
         assert_eq!(page(remote).await.0, "Configuration mode");
         answer(remote, json!({ "uc.action": action })).await;

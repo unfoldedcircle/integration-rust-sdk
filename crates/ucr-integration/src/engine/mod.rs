@@ -17,18 +17,20 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
+#[cfg(feature = "artwork")]
+use uc_api::ws::WsMessage;
 
 use self::core::{ConnId, Core, Dispatch, Effect, Input, Instance};
 use crate::device::Use;
 use crate::discovery::Discovery;
-use crate::entity::CommandError;
-use crate::entity::worker::Job;
+use crate::entity::worker::{ConnectWait, HeldJob, HoldTicket, Job};
+use crate::entity::{CommandError, ReleaseReason};
 use crate::media::{self, ErasedBrowser};
 use crate::protocol::entity::EntityDef;
 use crate::protocol::outgoing;
 use crate::setup::{self, ErasedFlow, FlowLink};
 use crate::voice::{self, AudioItem, ErasedVoiceHandler, VoiceError, VoiceLink};
-use crate::{Error, IntegrationHandle};
+use crate::{DeviceConnection, Error, IntegrationHandle};
 
 /// How many commands may wait for the engine. Senders wait when the queue is full.
 pub(crate) const COMMAND_QUEUE: usize = 256;
@@ -37,6 +39,8 @@ pub(crate) const COMMAND_QUEUE: usize = 256;
 pub(crate) const OUTBOUND_QUEUE: usize = 256;
 /// How long a Remote has to authenticate by message.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the engine waits at its end for the handlers to release the held buttons.
+const RELEASE_GRACE: Duration = Duration::from_secs(1);
 /// How many browse and search requests run at a time.
 const MAX_BROWSING: usize = 16;
 
@@ -121,6 +125,9 @@ pub(crate) struct Link {
     pub(crate) outbound: mpsc::Sender<Batch>,
     /// Ends the connection task at once.
     pub(crate) cancel: CancellationToken,
+    /// The start of the artwork URLs this Remote gets.
+    #[cfg(feature = "artwork")]
+    pub(crate) artwork_base: std::sync::Arc<str>,
 }
 
 /// The connections the engine can send to.
@@ -138,6 +145,15 @@ impl Links {
         if self.open.contains_key(&conn) {
             self.batches.entry(conn).or_default().push(outbound);
         }
+    }
+
+    /// Replaces the artwork references in a message with URLs for the Remote of a connection.
+    #[cfg(feature = "artwork")]
+    fn complete(&self, conn: ConnId, mut message: WsMessage) -> WsMessage {
+        if let Some(link) = self.open.get(&conn) {
+            crate::artwork::complete(&mut message, &link.artwork_base);
+        }
+        message
     }
 
     /// Sends what the step queued, one batch per connection. A Remote that does not read what
@@ -169,25 +185,56 @@ struct EntityLink {
     removed: CancellationToken,
 }
 
-/// The lanes of the entities, by entity id.
+/// The lanes of the entities, by entity id, and the holds handed to them.
 #[derive(Default)]
-struct Workers(HashMap<String, EntityLink>);
+struct Workers {
+    links: HashMap<String, EntityLink>,
+    /// The holds that have not ended, by their number.
+    holds: HashMap<u64, HoldTicket>,
+    /// The holds that ended and may not be released yet.
+    ending: Vec<HoldTicket>,
+    /// How long a command waits for the connection of its device; zero for not at all.
+    connect_wait: Duration,
+    /// The connection each device reported last, by device id, changed at each report.
+    connections: HashMap<String, watch::Sender<DeviceConnection>>,
+}
 
 impl Workers {
     fn remove(&mut self, entity_id: &str) {
-        if let Some(link) = self.0.remove(entity_id) {
+        if let Some(link) = self.links.remove(entity_id) {
             link.removed.cancel();
         }
     }
 
     /// Hands a command to the lane of its entity. Returns the error to answer the command
     /// with if the lane cannot take it.
-    fn dispatch(&self, dispatch: Dispatch) -> Result<(), (ConnId, u32, CommandError)> {
+    fn dispatch(&mut self, dispatch: Dispatch) -> Result<(), (ConnId, u32, CommandError)> {
         let (conn, req_id) = (dispatch.conn, dispatch.req_id);
         let not_found = |id: &str| CommandError::NotFound(format!("entity {id}"));
-        let Some(link) = self.0.get(&dispatch.entity_id) else {
+        // A hold that does not reach its lane has nothing to release.
+        let ticket = dispatch.hold.as_ref().map(|hold| {
+            let ticket = HoldTicket::default();
+            self.holds.insert(hold.id, ticket.clone());
+            ticket
+        });
+        let settle = |ticket: &Option<HoldTicket>| ticket.iter().for_each(HoldTicket::settle);
+        let Some(link) = self.links.get(&dispatch.entity_id) else {
+            settle(&ticket);
             return Err((conn, req_id, not_found(&dispatch.entity_id)));
         };
+        let now = tokio::time::Instant::now();
+        let connecting = (dispatch.connecting)
+            .filter(|_| !self.connect_wait.is_zero())
+            .and_then(|device| self.connections.get(&device))
+            .map(|connection| ConnectWait {
+                connection: connection.subscribe(),
+                until: now + self.connect_wait,
+            });
+        let hold = dispatch.hold.zip(ticket.clone());
+        let hold = hold.map(|(hold, ticket)| HeldJob {
+            command: hold.command,
+            ticket,
+        });
         let error = match link.jobs.try_send(Job {
             conn,
             req_id,
@@ -195,7 +242,9 @@ impl Workers {
             entity_id: dispatch.entity_id,
             cmd_id: dispatch.cmd_id,
             params: dispatch.params,
-            arrived: tokio::time::Instant::now(),
+            arrived: now,
+            hold,
+            connecting,
         }) {
             Ok(()) => return Ok(()),
             Err(TrySendError::Full(job)) => {
@@ -204,15 +253,39 @@ impl Workers {
             }
             Err(TrySendError::Closed(job)) => not_found(&job.entity_id),
         };
+        settle(&ticket);
         Err((conn, req_id, error))
+    }
+
+    /// Ends a hold: its lane releases it.
+    fn end_hold(&mut self, hold: u64, reason: ReleaseReason) {
+        if let Some(ticket) = self.holds.remove(&hold) {
+            ticket.end(reason);
+            self.ending.retain(|ending| !ending.is_settled());
+            self.ending.push(ticket);
+        }
+    }
+
+    /// Ends all holds as the driver stops, and waits a moment for their release.
+    async fn release_all(&mut self) {
+        let holds: Vec<u64> = self.holds.keys().copied().collect();
+        for hold in holds {
+            self.end_hold(hold, ReleaseReason::Shutdown);
+        }
+        let pending = self.ending.drain(..).filter(|ticket| !ticket.is_settled());
+        let released = futures_util::future::join_all(pending.map(HoldTicket::settled));
+        if tokio::time::timeout(RELEASE_GRACE, released).await.is_err() {
+            warn!("a held button was not released before the driver stopped");
+        }
     }
 }
 
 /// Runs the engine until `shutdown` is cancelled.
 ///
 /// `sender` is the engine's own queue, for the timers and setup flows it starts. `flow` is the
-/// setup flow of the driver, if it has one, with the setup timeout, and `discovery` what it
-/// discovers devices with.
+/// setup flow of the driver, if it has one, with the setup timeout, `discovery` what it
+/// discovers devices with, and `artwork` the store that is told which artwork is in use.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     mut core: Core,
     mut commands: mpsc::Receiver<Command>,
@@ -220,6 +293,8 @@ pub(crate) async fn run(
     flow: Option<(ErasedFlow, Option<Duration>)>,
     discovery: Discovery,
     command_timeout: Duration,
+    connect_wait: Duration,
+    #[cfg(feature = "artwork")] artwork: crate::artwork::ArtworkStore,
     shutdown: CancellationToken,
 ) {
     // The media browsers of the media players, by entity id, and how many requests they are
@@ -229,7 +304,10 @@ pub(crate) async fn run(
     // The setup flow that is running.
     let mut setup: Option<FlowLink> = None;
     let mut links = Links::default();
-    let mut workers = Workers::default();
+    let mut workers = Workers {
+        connect_wait,
+        ..Workers::default()
+    };
     // Where the driver reads whether a device is wanted, by device id.
     let mut wanted: HashMap<String, watch::Sender<Use>> = HashMap::new();
     // The voice handlers of the voice assistants, by entity id, and the running sessions.
@@ -275,7 +353,7 @@ pub(crate) async fn run(
                     match executor {
                         Executor::Lane { jobs, key, removed } => {
                             let link = EntityLink { jobs, key, removed };
-                            workers.0.insert(id, link);
+                            workers.links.insert(id, link);
                         }
                         Executor::Voice(handler) => {
                             voice_handlers.insert(id, handler);
@@ -316,8 +394,10 @@ pub(crate) async fn run(
                     browsers.remove(entity);
                 }
                 if current {
-                    // Closes the channel: whoever waits for the device to be wanted is told.
+                    // Closes the channels: whoever waits for the device to be wanted or
+                    // connected is told.
                     wanted.remove(&id);
+                    workers.connections.remove(&id);
                 }
                 let _ = reply.send(Ok(()));
                 effects
@@ -372,8 +452,12 @@ pub(crate) async fn run(
         while let Some(effect) = effects.pop_front() {
             match effect {
                 Effect::Send { conn, message } => {
+                    #[cfg(feature = "artwork")]
+                    let message = links.complete(conn, message);
                     links.send(conn, Outbound::Message(outgoing::to_text(&message)));
                 }
+                #[cfg(feature = "artwork")]
+                Effect::Artwork { used, unused } => artwork.track(&used, &unused),
                 Effect::Close { conn, code } => links.send(conn, Outbound::Close(code)),
                 Effect::StartAuthTimer { conn } => {
                     let sender = sender.clone();
@@ -390,6 +474,8 @@ pub(crate) async fn run(
                     if let (Some((flow, timeout)), Some(engine)) = (&flow, sender.upgrade()) {
                         let handle =
                             IntegrationHandle::new(engine, command_timeout, discovery.clone());
+                        #[cfg(feature = "artwork")]
+                        let handle = handle.with_artwork(artwork.clone());
                         setup = Some(setup::spawn(flow, id, request, handle, *timeout));
                     }
                 }
@@ -410,6 +496,11 @@ pub(crate) async fn run(
                     if let Some(link) = setup.take_if(|link| link.setup == id) {
                         link.aborted.cancel();
                     }
+                }
+                Effect::Connection { device, connection } => {
+                    let link = workers.connections.entry(device);
+                    link.or_insert_with(|| watch::Sender::new(connection))
+                        .send_replace(connection);
                 }
                 Effect::Use {
                     device,
@@ -488,6 +579,18 @@ pub(crate) async fn run(
                         link.aborted.cancel();
                     }
                 }
+                Effect::StartHoldTimer { lane, generation } => {
+                    let sender = sender.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(core::HOLD_KEEP_ALIVE).await;
+                        if let Some(sender) = sender.upgrade() {
+                            let timeout = Command::Input(Input::HoldTimeout { lane, generation });
+                            // An error means the engine has stopped.
+                            let _ = sender.send(timeout).await;
+                        }
+                    });
+                }
+                Effect::EndHold { hold, reason } => workers.end_hold(hold, reason),
                 Effect::Dispatch(dispatch) => {
                     if let Err((conn, req_id, error)) = workers.dispatch(dispatch) {
                         let result = Err(error);
@@ -502,6 +605,7 @@ pub(crate) async fn run(
         }
         links.flush();
     }
+    workers.release_all().await;
 }
 
 /// The outcome for the caller and the effects of a change of the registry.
@@ -522,6 +626,8 @@ mod tests {
         let link = Link {
             outbound,
             cancel: cancel.clone(),
+            #[cfg(feature = "artwork")]
+            artwork_base: "http://127.0.0.1:9090".into(),
         };
         (link, receiver, cancel)
     }
@@ -587,6 +693,44 @@ mod tests {
         assert!(links.open.is_empty());
     }
 
+    #[cfg(feature = "artwork")]
+    #[test]
+    fn each_connection_gets_the_artwork_urls_of_its_base() {
+        let (mut one, mut one_rx, _) = link(1);
+        one.artwork_base = "http://127.0.0.1:9090".into();
+        let (mut two, mut two_rx, _) = link(1);
+        two.artwork_base = "https://nas.example:9999".into();
+        let mut links = Links::default();
+        links.open.insert(1, one);
+        links.open.insert(2, two);
+
+        let attributes = serde_json::json!({ "media_image_url": "uc-artwork:abc/normal" });
+        let state = crate::protocol::entity::EntityState {
+            entity_type: "media_player",
+            entity_id: "mp",
+            attributes: attributes.as_object().unwrap(),
+        };
+        for conn in [1, 2] {
+            let message = links.complete(conn, outgoing::entity_change(&state));
+            links.send(conn, Outbound::Message(outgoing::to_text(&message)));
+        }
+        links.flush();
+        let text = |batch: Batch| match &batch[0] {
+            Outbound::Message(text) => text.clone(),
+            Outbound::Close(_) => panic!("a message"),
+        };
+        let one = text(one_rx.try_recv().unwrap());
+        assert!(
+            one.contains("http://127.0.0.1:9090/artwork/abc/normal"),
+            "{one}"
+        );
+        let two = text(two_rx.try_recv().unwrap());
+        assert!(
+            two.contains("https://nas.example:9999/artwork/abc/normal"),
+            "{two}"
+        );
+    }
+
     fn dispatch(entity_id: &str, req_id: u32) -> Dispatch {
         Dispatch {
             conn: 3,
@@ -594,6 +738,8 @@ mod tests {
             entity_id: entity_id.to_owned(),
             cmd_id: "on".to_owned(),
             params: Map::new(),
+            hold: None,
+            connecting: None,
         }
     }
 
@@ -601,7 +747,9 @@ mod tests {
     fn a_command_goes_to_the_worker_of_its_entity() {
         let (jobs, mut jobs_rx) = mpsc::channel(1);
         let mut workers = Workers::default();
-        workers.0.insert("switch-1".to_owned(), entity_link(jobs));
+        workers
+            .links
+            .insert("switch-1".to_owned(), entity_link(jobs));
 
         assert!(workers.dispatch(dispatch("switch-1", 5)).is_ok());
         let job = jobs_rx.try_recv().unwrap();
@@ -618,7 +766,7 @@ mod tests {
         let mut workers = Workers::default();
         let link = entity_link(jobs);
         let removed = link.removed.clone();
-        workers.0.insert("switch-1".to_owned(), link);
+        workers.links.insert("switch-1".to_owned(), link);
 
         assert!(workers.dispatch(dispatch("switch-1", 1)).is_ok());
         assert_eq!(
@@ -645,7 +793,7 @@ mod tests {
         assert!(!removed.is_cancelled());
         workers.remove("switch-1");
         assert!(removed.is_cancelled());
-        assert!(workers.0.is_empty());
+        assert!(workers.links.is_empty());
     }
 
     fn entity_link(jobs: mpsc::Sender<Job>) -> EntityLink {

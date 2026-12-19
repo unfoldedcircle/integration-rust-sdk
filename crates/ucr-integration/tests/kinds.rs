@@ -1,4 +1,4 @@
-//! Capability `entity-kinds`, with a light and a sensor through the simulator. Every kind is
+//! Capability `entity-kinds`, with a light and a sensor through the test client. Every kind is
 //! covered by the unit tests next to it.
 
 mod common;
@@ -18,7 +18,7 @@ use ucr_integration::entity::{
 };
 use ucr_integration::entity::{Remote, RemoteCommand};
 use ucr_integration::entity::{Webview, WebviewAuth, WebviewState};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 fn command(entity_id: &str, cmd_id: &str, params: Value) -> Option<Value> {
     Some(json!({ "entity_id": entity_id, "cmd_id": cmd_id, "params": params }))
@@ -53,7 +53,7 @@ async fn a_light_and_a_sensor() {
         .with_attributes(SensorUpdate::new().state(SensorState::On).value(21.5));
     let sensor = driver.handle.add_entity(sensor, NoCommands).await.unwrap();
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("subscribe_events", None).await.unwrap();
     common::drain(&mut remote).await;
 
@@ -149,7 +149,7 @@ async fn a_media_player_reports_its_group_and_gets_the_group_commands() {
     };
     driver.handle.add_entity(player, handler).await.unwrap();
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("subscribe_events", None).await.unwrap();
     common::drain(&mut remote).await;
 
@@ -237,7 +237,7 @@ async fn a_remote_entity_proposes_buttons_and_pages_that_were_checked() {
     let error = entity.redefine(projector(unknown)).await;
     assert!(matches!(error, Err(Error::InvalidEntity(_))));
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let response = remote
         .request("get_available_entities", None)
         .await
@@ -280,7 +280,7 @@ async fn a_web_view_is_defined_checked_and_redefined() {
         .add_entity(dashboard("first-token"), NoCommands)
         .await
         .unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let available = remote
         .request("get_available_entities", None)
         .await
@@ -297,7 +297,7 @@ async fn a_web_view_is_defined_checked_and_redefined() {
     );
 
     // The token was renewed: the Remote gets the new definition. It is only told once the
-    // driver knows which entity types it supports; the simulator answers that request while
+    // driver knows which entity types it supports; the test client answers that request while
     // it waits for the response of another one.
     for _ in 0..3 {
         remote.request("get_driver_version", None).await.unwrap();
@@ -353,7 +353,7 @@ async fn definitions_follow_the_documented_rules() {
     // A value that is not a number is left out of an update, not sent as `null`.
     let number = Number::entity("number", "Number").with_range(Some(0.0), None);
     let number = driver.handle.add_entity(number, numbers).await.unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("subscribe_events", None).await.unwrap();
     common::drain(&mut remote).await;
     number

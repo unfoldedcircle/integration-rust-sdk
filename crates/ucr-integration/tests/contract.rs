@@ -1,6 +1,6 @@
 //! The messages of a driver against the schemas of the Integration API.
 //!
-//! A driver that uses every part of the library talks to a simulated Remote, and each
+//! A driver that uses every part of the library talks to a test client in the Remote's place, and each
 //! message it sends is checked against the schema of that message in the AsyncAPI
 //! specification of the Integration API. At the end the test checks that every kind of
 //! message the library sends was seen.
@@ -37,7 +37,7 @@ use ucr_integration::{
     Developer, DeviceState, DriverMetadata, INTEGRATION_API_VERSION, Integration,
     IntegrationHandle, Text,
 };
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const TOKEN: &str = "s3cret-token";
 const SCHEMA_VARIABLE: &str = "UC_INTEGRATION_API_SCHEMA";
@@ -141,9 +141,9 @@ impl Contract {
     }
 }
 
-/// A simulated Remote whose every received message is checked.
+/// A test client whose every received message is checked.
 struct Checked {
-    remote: RemoteSimulator,
+    remote: TestRemote,
     contract: Contract,
 }
 
@@ -291,14 +291,19 @@ async fn driver() -> (IntegrationHandle, std::net::SocketAddr, oneshot::Sender<(
     .with_home_page("https://example.com/driver")
     .with_release_date("2026-12-11")
     .with_setup_form(form());
-    let integration = Integration::builder(metadata)
+    let builder = Integration::builder(metadata)
         .listen(([127, 0, 0, 1], 0))
         .mdns(false)
         .auth_token(TOKEN)
-        .setup(setup)
-        .bind()
-        .await
-        .unwrap();
+        .setup(setup);
+    // Artwork in all sizes, kept in memory.
+    #[cfg(feature = "artwork")]
+    let builder = builder.artwork(
+        ucr_integration::artwork::ArtworkConfig::new()
+            .all_sizes(true)
+            .cache_size_mb(0),
+    );
+    let integration = builder.bind().await.unwrap();
     let (handle, addr) = (integration.handle(), integration.local_addr());
     let (stop, stopped) = oneshot::channel::<()>();
     tokio::spawn(integration.run_until(async {
@@ -308,7 +313,13 @@ async fn driver() -> (IntegrationHandle, std::net::SocketAddr, oneshot::Sender<(
 }
 
 /// Adds an entity of every kind, with attributes where the kind has some.
-async fn add_entities(handle: &IntegrationHandle) -> (EntityHandle<Light>, EntityHandle<Webview>) {
+async fn add_entities(
+    handle: &IntegrationHandle,
+) -> (
+    EntityHandle<Light>,
+    EntityHandle<Webview>,
+    EntityHandle<MediaPlayer>,
+) {
     async fn add<K: EntityKind>(handle: &IntegrationHandle, entity: Entity<K>) -> EntityHandle<K> {
         handle.add_entity(entity, Accept).await.unwrap()
     }
@@ -391,13 +402,13 @@ async fn add_entities(handle: &IntegrationHandle) -> (EntityHandle<Light>, Entit
                 .position(12)
                 .position_updated_at("2026-12-11T10:00:00.000Z"),
         );
-    handle.add_media_player(player, Accept).await.unwrap();
+    let player = handle.add_media_player(player, Accept).await.unwrap();
     let voice = VoiceAssistant::entity("voice.assistant", "Assistant")
         .with_features([VoiceAssistantFeature::Transcription])
         .with_audio(AudioConfig::new(1, 16000, SampleFormat::I16))
         .with_attributes(VoiceAssistantState::On);
     handle.add_voice_assistant(voice, assistant).await.unwrap();
-    (light, dashboard)
+    (light, dashboard, player)
 }
 
 async fn answer(remote: &mut Checked, data: Value) {
@@ -442,14 +453,14 @@ async fn every_message_of_a_driver_matches_the_integration_api() {
         return;
     };
     let (handle, addr, _stop) = driver().await;
-    let (light, dashboard) = add_entities(&handle).await;
+    let (light, dashboard, _player) = add_entities(&handle).await;
 
     // Authentication by message, and the requests of the driver.
-    let simulator = RemoteSimulator::builder(addr)
+    let client = TestRemote::builder(addr)
         .manual_authentication()
         .manual_answers();
     let mut remote = Checked {
-        remote: simulator.connect().await.unwrap(),
+        remote: client.connect().await.unwrap(),
         contract,
     };
     assert_eq!(remote.next().await["msg"], "auth_required");
@@ -498,6 +509,23 @@ async fn every_message_of_a_driver_matches_the_integration_api() {
     remote.event("entity_change").await;
     dashboard.update(WebviewState::Unavailable).await.unwrap();
     remote.event("entity_change").await;
+    // Artwork of the library: URLs in all sizes.
+    #[cfg(feature = "artwork")]
+    {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let cover = handle.artwork().load(png).await.unwrap();
+        let update = MediaPlayerUpdate::new().artwork(&cover);
+        _player.update(update).await.unwrap();
+        let change = remote.event("entity_change").await;
+        let url = &change["msg_data"]["attributes"]["media_image_url_small"];
+        assert!(
+            url.as_str().unwrap().starts_with("http://127.0.0.1:"),
+            "{url}"
+        );
+    }
 
     // Commands, with and without success.
     let command =
@@ -538,7 +566,7 @@ async fn every_message_of_a_driver_matches_the_integration_api() {
     voice_command(&mut remote, 9, &[0], "error").await;
 
     // A setup with every kind of page, and one that fails. Entity events need the entity
-    // types of the Remote, which this simulator has not told: a second one has.
+    // types of the Remote, which this test client has not told: a second one has.
     let setup = json!({ "setup_data": { "address": "10.0.0.5" }, "reconfigure": false });
     assert_eq!(
         remote.request("setup_driver", Some(setup)).await["code"],
@@ -587,7 +615,7 @@ async fn every_message_of_a_driver_matches_the_integration_api() {
     remote.rest().await;
 
     let mut current = Checked {
-        remote: RemoteSimulator::builder(addr)
+        remote: TestRemote::builder(addr)
             .header_token(TOKEN)
             .connect()
             .await

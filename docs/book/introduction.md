@@ -23,7 +23,7 @@ types are documented in the crate (`cargo doc --open -p ucr-integration`).
 - [The setup flow](setup/index.md): how a setup runs on the Remote, the standard flow, the examples and the reference.
 - [Porting from Python or Node.js](porting.md): what a driver did there, and what to do instead.
 - [Testing a driver](testing.md): test a driver without a Remote and without a device, with a setup script or the
-  simulated Remote.
+  test client in the Remote's place.
 - [Logging and debugging](logging.md): the log output, its levels, the level at runtime, and tracing the messages.
 - [Packaging and running a driver](packaging.md): `driver.json`, the archive for the Remote, the environment
   variables, mDNS, TLS and shutdown.
@@ -31,6 +31,6 @@ types are documented in the crate (`cargo doc --open -p ucr-integration`).
 The crates:
 
 - `ucr-integration`: the library for the driver.
-- `ucr-integration-testing`: a simulated Remote for testing a driver without a device.
+- `ucr-integration-testing`: a scripted test client in the Remote's place, for testing a driver without a device.
 
 The source is on [GitHub](https://github.com/unfoldedcircle/integration-rust-sdk).

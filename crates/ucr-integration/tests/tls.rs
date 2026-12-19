@@ -18,7 +18,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
 use ucr_integration::TlsConfig;
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const LOCALHOST: [u8; 4] = [127, 0, 0, 1];
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -105,7 +105,7 @@ async fn plain_and_secure_websocket_are_served_together() {
 
     let mut secure = SecureRemote::connect(secure_addr, &connector).await;
     secure.is_served().await;
-    let mut plain = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut plain = TestRemote::connect(driver.addr).await.unwrap();
     let response = plain.request("get_driver_version", None).await.unwrap();
     assert_eq!(response["code"], 200);
 
@@ -122,7 +122,7 @@ async fn a_plain_client_on_the_secure_port_is_dropped_and_disturbs_nothing() {
     let mut before = SecureRemote::connect(secure_addr, &connector).await;
     before.is_served().await;
 
-    let plain = RemoteSimulator::builder(secure_addr)
+    let plain = TestRemote::builder(secure_addr)
         .timeout(TIMEOUT)
         .connect()
         .await;

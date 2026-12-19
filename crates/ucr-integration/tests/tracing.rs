@@ -11,7 +11,7 @@ use tracing::Level;
 use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::fmt::MakeWriter;
 use ucr_integration::MessageTracing;
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const TARGET: &str = "ucr_integration::msg";
 
@@ -70,7 +70,7 @@ async fn driver(tracing: MessageTracing) -> Driver {
 async fn incoming_tracing_logs_only_what_the_remote_sends() {
     let (log, _guard) = Log::capture();
     let driver = driver(MessageTracing::Incoming).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("get_driver_version", None).await.unwrap();
 
     let traced = log.traced();
@@ -98,7 +98,7 @@ async fn incoming_tracing_logs_only_what_the_remote_sends() {
 async fn outgoing_tracing_logs_only_what_the_driver_sends() {
     let (log, _guard) = Log::capture();
     let driver = driver(MessageTracing::Outgoing).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("get_driver_version", None).await.unwrap();
 
     let traced = log.traced();
@@ -118,7 +118,7 @@ async fn outgoing_tracing_logs_only_what_the_driver_sends() {
 async fn all_traces_both_directions() {
     let (log, _guard) = Log::capture();
     let driver = driver(MessageTracing::All).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("get_driver_version", None).await.unwrap();
     let traced = log.traced();
     assert!(
@@ -136,7 +136,7 @@ async fn all_traces_both_directions() {
 async fn off_traces_nothing() {
     let (log, _guard) = Log::capture();
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     remote.request("get_driver_version", None).await.unwrap();
     assert!(!log.text().is_empty(), "other log lines are written");
     assert_eq!(log.traced(), Vec::<String>::new());
@@ -151,7 +151,7 @@ async fn traced_messages_contain_no_secrets() {
             .message_tracing(MessageTracing::All)
     })
     .await;
-    let mut remote = RemoteSimulator::builder(driver.addr)
+    let mut remote = TestRemote::builder(driver.addr)
         .manual_authentication()
         .connect()
         .await
@@ -185,7 +185,7 @@ async fn traced_messages_contain_no_secrets() {
 async fn without_tracing_no_message_content_is_logged() {
     let (log, _guard) = Log::capture();
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
 
     // Malformed: it has no message name. And not valid JSON at all.
     remote

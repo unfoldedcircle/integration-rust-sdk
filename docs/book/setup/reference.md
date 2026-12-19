@@ -25,11 +25,11 @@ module `field_ids` has them for tests: `uc.expert` on the intro page, `uc.mode` 
 restore page, `uc.log_level`, and `uc.info` for the note at the top of a page. A field of the driver whose id starts with `uc.` is left out of the pre-search page
 and the choice page, with an error in the log.
 
-The backup is the list of devices as JSON, in the form the `DeviceStore` keeps them, in a text field to copy; it
-changes nothing. The restore page has the same field, empty: a list pasted there replaces all devices. A text that is
-not a list of devices, a device without an id, or an id twice is refused on the same page, and nothing changes. The
-backup contains what the devices store, credentials included. Both are in the advanced setup only; a first setup
-restores with the mode `restore` of the advanced page.
+The backup is the list of devices as JSON, in the form the `DeviceStore` keeps them, in a text field to copy; it changes
+nothing. The restore page has the same field, empty: a list pasted there replaces all devices. A text that is not a list
+of devices, a device without an id, or an id twice is refused on the same page, and nothing changes. The backup contains
+what the devices store, credentials included, and its note tells the user to keep the text private. Both are in the
+advanced setup only; a first setup restores with the mode `restore` of the advanced page.
 
 ## `DeviceSetup`
 
@@ -45,8 +45,10 @@ The part of the setup that differs from driver to driver.
 | `pair(&self, &mut SetupUi, Found)` | required, conversation | Sets the chosen device up and returns it as it is stored. A device that needs no pairing is returned at once. In a first setup or a reset, the configured devices are replaced only after the last step, so the running driver is still connected to them meanwhile: a device that accepts one connection only may need the driver to let go of it first. |
 | `settings_form(&self, page, &Device, &SettingsContext)` | optional, declared page | The form of the settings page for the device, or `None` to skip it. `SettingsContext::is_new()` is `true` after the pairing and `false` from the menu; `SettingsContext::expert()` is `true` in the advanced setup. Without I/O. Default: `None` for every page, so no settings pages and no `configure`. |
 | `apply_settings(&self, page, Device, &InputValues)` | optional, declared page | Returns the device with the values of the page. An error of the kind `InvalidInput`, also from `InputValues::parse`, shows the same page again with the message. Other errors end the setup. Default: the device unchanged. |
+| `attention(&self, &Device)` | optional | A reason why a configured device needs the user, such as "Pair again" for a TV that rejected the pairing. The device page lists the device as `! <name> (<id>): <reason>`, in each language of the reason, and an own action for a device preselects the first marked device. From what the driver knows while it runs, or from the stored device. Without I/O. Default: `None`. |
 | `menu_actions(&self)` | optional | The driver's own entries in the menu, after those of the library. An id of the library (`configure`, `add`, `remove`, `reset`, `backup`, `restore`, `log_level`) is left out, with an error in the log. Default: none. |
 | `action(&self, &mut SetupUi, action, Option<Device>)` | optional, conversation | Runs the own action with the id `action`. `device` is the device the user chose for an action made with `MenuAction::for_device`. Returns the device to store, or `None` to change nothing. Default: not supported. |
+| `check_restore(&self, &[Device])` | optional | Checks the devices of a backup before they replace the configured devices, after the library's checks and only for a backup that differs from them: for what only the driver can tell, such as a key that does not load. An error of the kind `InvalidInput` shows the restore page again with the message and the pasted text, and nothing is replaced; name the device and the problem, never a value. Other errors end the setup. Default: every backup is accepted. |
 | `merge(&self, Option<&Device>, &Device, Device)` | optional | The device to store in place of a stored one with its id, after the settings pages, an own action or a pairing: from the device before the setup, the device as it is stored at that moment and the device of the setup. Keeps what the running driver stored meanwhile. Without I/O. Default: the device of the setup. |
 
 What a returned device does:
@@ -289,12 +291,12 @@ source and the fallback.
   `InputValues`, as the tests of [`setup_receiver`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/setup_receiver.rs) do.
 - **The driver's part** (`discover`, `pair`, the own actions) runs with a `SetupScript`, which answers the pages from a
   script; see [Testing a driver](../testing.md#the-drivers-part-of-a-setup-setupscript).
-- **The whole flow** runs against `RemoteSimulator` of the crate `ucr-integration-testing`, which plays the Remote. Start
-  the driver with the flow on a free local port, connect the simulator, and run the setup with `start_setup`, or send its messages yourself.
+- **The whole flow** runs against `TestRemote` of the crate `ucr-integration-testing`, which plays the Remote. Start
+  the driver with the flow on a free local port, connect the test client, and run the setup with `start_setup`, or send its messages yourself.
   [`tests/device_setup.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/device_setup.rs) tests the standard flow this way, and
   [`tests/setup.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/setup.rs) own flows. Keep the store of the test in a directory
   of its own (`DeviceStore::with(ConfigStore::at(path))`). A page that moves on by itself may take longer than the
-  simulator waits by default: set a longer wait with `RemoteSimulator::builder(addr).timeout(…)`.
+  test client waits by default: set a longer wait with `TestRemote::builder(addr).timeout(…)`.
 
 The messages of a setup:
 

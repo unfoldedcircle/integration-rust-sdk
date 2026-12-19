@@ -340,11 +340,24 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
                     DeviceAction::Remove => self.text("menu.remove"),
                     DeviceAction::Own(action) => action.label.clone(),
                 };
-                let items = devices.iter().map(|d| {
+                let attention: Vec<Option<Text>> = devices
+                    .iter()
+                    .map(|d| flow.setup.attention(d).filter(|reason| !reason.is_empty()))
+                    .collect();
+                let items = devices.iter().zip(&attention).map(|(d, reason)| {
                     let label = format!("{} ({})", d.name(), d.id());
+                    let label = match reason {
+                        Some(reason) => reason.map(|reason| format!("! {label}: {reason}")),
+                        None => Text::from(label),
+                    };
                     (d.id().to_owned(), label)
                 });
-                let choice = Field::dropdown(DEVICE, self.text("menu.devices"), items);
+                let mut choice = Field::dropdown(DEVICE, self.text("menu.devices"), items);
+                // An own action for a device is often what a marked device needs.
+                let marked = attention.iter().position(Option::is_some);
+                if let (DeviceAction::Own(_), Some(index)) = (&action, marked) {
+                    choice = choice.selected(devices[index].id());
+                }
                 let form = Form::new(title).id(Step::Device.name()).field(choice);
                 let input = self.show(form).await?;
                 let id = input.text(DEVICE)?;
@@ -771,8 +784,19 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
                 return Ok(Event::Finished { changed: false });
             }
             Ok(devices) => {
-                self.change = Some(Change::Replace(devices));
-                return Ok(Event::Finished { changed: true });
+                let abort = self.ui.ctx.abort_signal();
+                let checked = self.flow.setup.check_restore(&devices);
+                match unless_aborted(&abort, checked).await {
+                    Ok(()) => {
+                        self.change = Some(Change::Replace(devices));
+                        return Ok(Event::Finished { changed: true });
+                    }
+                    Err(error) if error.kind() == SetupErrorKind::InvalidInput => {
+                        let message = error.message().cloned();
+                        message.unwrap_or_else(|| self.text("error.not_valid"))
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         };
         self.rejected = Some(error);

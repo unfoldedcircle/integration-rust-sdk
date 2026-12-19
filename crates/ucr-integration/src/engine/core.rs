@@ -9,10 +9,12 @@ use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use tracing::{debug, info, warn};
+use uc_api::EntityType;
 use uc_api::intg::ws::{DriverRequest, R2Event, R2Request};
 use uc_api::intg::{
     AssistantError, AssistantErrorCode, AssistantEvent, AssistantSpeechResponse,
-    AssistantSttResponse, AssistantTextResponse, IntegrationSetup, SetupDriver,
+    AssistantSttResponse, AssistantTextResponse, IntegrationSetup, IntgRemoteCommand,
+    IntgRemoteFeature, SetupDriver,
 };
 use uc_api::model::intg::{IntegrationSetupError, RequireUserAction};
 use uc_api::ws::WsMessage;
@@ -20,7 +22,7 @@ use uc_api::ws::WsMessage;
 use super::position;
 use crate::auth::token_matches;
 use crate::device::DeviceConnection;
-use crate::entity::{CommandError, STATE, UNAVAILABLE, UNKNOWN};
+use crate::entity::{CommandError, ReleaseReason, STATE, UNAVAILABLE, UNKNOWN};
 use crate::media::{MediaAnswer, MediaQuery, WireBrowse, WireSearch};
 use crate::protocol::entity::{self as wire, EntityDef, EntityState};
 use crate::protocol::voice::{Announced, VoiceFrame, VoiceStart};
@@ -50,6 +52,9 @@ impl Instance {
 
 /// WebSocket close code "policy violation".
 pub(crate) const CLOSE_POLICY: u16 = 1008;
+/// How long a held button stays held without a request of the Remote: the keep-alive limit of
+/// press-and-hold.
+pub(crate) const HOLD_KEEP_ALIVE: Duration = Duration::from_millis(300);
 /// This many malformed messages in a row end a connection.
 const MAX_MALFORMED: u8 = 10;
 // The message name of the authentication request; not part of the `uc_api` name enums.
@@ -76,6 +81,9 @@ pub(crate) enum Input {
     Disconnected { conn: ConnId },
     /// The time a Remote has to authenticate is over.
     AuthTimeout { conn: ConnId },
+    /// The keep-alive limit of the hold of a lane is over, counted from the request that
+    /// started the timer `generation`.
+    HoldTimeout { lane: String, generation: u64 },
     /// The driver set its device state.
     SetDeviceState(DeviceState),
     /// The driver removed an entity.
@@ -145,6 +153,15 @@ pub(crate) enum Effect {
     StartAuthTimer { conn: ConnId },
     /// Hand a command to the handler of an entity, and report [`Input::CommandFinished`].
     Dispatch(Dispatch),
+    /// Report [`Input::HoldTimeout`] for the lane after the keep-alive limit.
+    StartHoldTimer { lane: String, generation: u64 },
+    /// End the hold `hold`: its release goes to the handler, after the `Hold` if that ran.
+    EndHold { hold: u64, reason: ReleaseReason },
+    /// The driver reported the connection of a device, also the same one again.
+    Connection {
+        device: String,
+        connection: DeviceConnection,
+    },
     /// Tell the driver how a device is used, in one step: whether it is wanted now, if that
     /// changed, and whether a Remote started to use it.
     Use {
@@ -176,6 +193,12 @@ pub(crate) enum Effect {
     VoiceAudio { session: u64, chunk: Option<Bytes> },
     /// End the handler of a voice session: the session was ended.
     AbortVoice { session: u64 },
+    /// Tell the artwork store which artwork entities report now, and which no longer.
+    #[cfg(feature = "artwork")]
+    Artwork {
+        used: Vec<String>,
+        unused: Vec<String>,
+    },
 }
 
 /// What a voice handler is told about its session.
@@ -212,6 +235,42 @@ pub(crate) struct Dispatch {
     pub(crate) entity_id: String,
     pub(crate) cmd_id: String,
     pub(crate) params: Map<String, Value>,
+    /// The start of a hold: the handler gets a `Hold` of the command.
+    pub(crate) hold: Option<HoldStart>,
+    /// The device whose connection is being made: the handler is called once it reports a
+    /// state other than `Connecting`, or after the wait limit.
+    pub(crate) connecting: Option<String>,
+}
+
+/// The start of a hold, in a [`Dispatch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HoldStart {
+    /// The number of the hold, which [`Effect::EndHold`] names.
+    pub(crate) id: u64,
+    /// The name of the held command.
+    pub(crate) command: String,
+}
+
+/// The lane of an entity: of its device, or of the entity alone. Commands of a lane run one
+/// at a time.
+fn lane_of(entity_id: &str, device: Option<&str>) -> String {
+    match device {
+        Some(device) => format!("device:{device}"),
+        None => format!("entity:{entity_id}"),
+    }
+}
+
+/// A button held on an entity with press-and-hold. A hold owns the lane of its entity: the
+/// lane of its device, or of the entity alone.
+#[derive(Debug)]
+struct Hold {
+    id: u64,
+    entity_id: String,
+    /// The Remote that holds the button.
+    conn: ConnId,
+    command: String,
+    /// The keep-alive timer that counts.
+    generation: u64,
 }
 
 /// What a Remote reported about itself.
@@ -367,6 +426,8 @@ struct DeviceRecord {
     /// Which device of this id it is: a handle of a removed one has another.
     instance: Instance,
     connection: DeviceConnection,
+    /// Whether the driver reported a connection: before, `connection` is only the start value.
+    reported: bool,
     /// Whether Remotes see the entities as unavailable, see
     /// [`DeviceConnection::hides_entities`].
     hidden: bool,
@@ -386,6 +447,25 @@ fn effective(
         attributes.insert(STATE.to_owned(), UNAVAILABLE.into());
     }
     attributes
+}
+
+/// The names of the artwork an entity reports.
+#[cfg(feature = "artwork")]
+fn artwork(attributes: &Map<String, Value>) -> BTreeSet<String> {
+    crate::artwork::names_in(attributes)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Tells the artwork store what changed between the artwork an entity reported and what it
+/// reports now.
+#[cfg(feature = "artwork")]
+fn track_artwork(before: BTreeSet<String>, after: BTreeSet<String>, effects: &mut Vec<Effect>) {
+    if before != after {
+        let used = after.difference(&before).cloned().collect();
+        let unused = before.difference(&after).cloned().collect();
+        effects.push(Effect::Artwork { used, unused });
+    }
 }
 
 /// Adds the value of a sensor to a change of its unit: a Remote takes a unit only with a value.
@@ -442,6 +522,10 @@ pub(crate) struct Core {
     /// The voice sessions that are running, by their id in the library.
     voice: BTreeMap<u64, VoiceState>,
     last_voice_id: u64,
+    /// The held buttons, by lane.
+    holds: BTreeMap<String, Hold>,
+    /// The last number of a hold or of a keep-alive timer.
+    last_hold_id: u64,
     /// The time, as far as the core knows it.
     now: SystemTime,
 }
@@ -462,6 +546,8 @@ impl Core {
             devices: BTreeMap::new(),
             voice: BTreeMap::new(),
             last_voice_id: 0,
+            holds: BTreeMap::new(),
+            last_hold_id: 0,
             now: SystemTime::now(),
         }
     }
@@ -486,6 +572,7 @@ impl Core {
         let device = DeviceRecord {
             instance,
             connection: DeviceConnection::Disconnected,
+            reported: false,
             hidden: false,
             entities: BTreeSet::new(),
             wanted: false,
@@ -569,6 +656,12 @@ impl Core {
         self.entities.insert(id.clone(), record);
 
         let mut effects = Vec::new();
+        #[cfg(feature = "artwork")]
+        track_artwork(
+            BTreeSet::new(),
+            artwork(&self.entities[&id].attributes),
+            &mut effects,
+        );
         self.announce(&id, &entity_type, &mut effects);
         // A Remote that subscribed to the id has the entity configured and no state for it.
         let attributes = effective(&self.devices, &self.entities[&id]);
@@ -634,6 +727,7 @@ impl Core {
             Input::InvalidBinary { conn } => self.malformed(conn, None, &mut effects),
             Input::Disconnected { conn } => {
                 self.sessions.remove(&conn);
+                self.end_holds_of(conn, &mut effects);
                 self.abort_setup_of(conn, &mut effects);
                 // The voice sessions of the Remote end with it.
                 let ended = self.voice.iter().filter(|(_, voice)| voice.conn == conn);
@@ -641,6 +735,15 @@ impl Core {
                 for session in ended {
                     self.voice.remove(&session);
                     effects.push(Effect::AbortVoice { session });
+                }
+            }
+            Input::HoldTimeout { lane, generation } => {
+                if self
+                    .holds
+                    .get(&lane)
+                    .is_some_and(|h| h.generation == generation)
+                {
+                    self.end_hold(&lane, ReleaseReason::KeepAliveTimeout, &mut effects);
                 }
             }
             Input::AuthTimeout { conn } => {
@@ -682,7 +785,11 @@ impl Core {
                     .into_iter()
                     .filter(|(name, value)| record.attributes.get(name) != Some(value))
                     .collect();
+                #[cfg(feature = "artwork")]
+                let before = artwork(&record.attributes);
                 record.attributes.extend(changed.clone());
+                #[cfg(feature = "artwork")]
+                track_artwork(before, artwork(&record.attributes), &mut effects);
                 position::keep_pair(entity_type, &mut changed, &record.attributes);
                 keep_sensor_value(entity_type, &mut changed, &record.attributes);
                 self.publish(&id, changed, &mut effects);
@@ -1226,6 +1333,11 @@ impl Core {
         let Some(device) = self.devices.get_mut(id) else {
             return;
         };
+        device.reported = true;
+        effects.push(Effect::Connection {
+            device: id.to_owned(),
+            connection,
+        });
         let before = std::mem::replace(&mut device.connection, connection);
         if before == connection {
             return;
@@ -1246,6 +1358,16 @@ impl Core {
         let Some(record) = self.entities.remove(id) else {
             return;
         };
+        let lane = lane_of(id, record.device.as_deref());
+        if self
+            .holds
+            .get(&lane)
+            .is_some_and(|hold| hold.entity_id == id)
+        {
+            self.end_hold(&lane, ReleaseReason::Removed, effects);
+        }
+        #[cfg(feature = "artwork")]
+        track_artwork(artwork(&record.attributes), BTreeSet::new(), effects);
         if let Some(device) = record.device.and_then(|d| self.devices.get_mut(&d)) {
             device.entities.remove(id);
         }
@@ -1253,6 +1375,32 @@ impl Core {
             session.missed_changes.remove(id);
         }
         self.announce(id, &record.def.entity_type, effects);
+    }
+
+    /// The device of a command if its connection is being made, so that the command waits:
+    /// the driver has reported a connection, it is not connected, and it is connecting while a
+    /// Remote uses it, or the request woke it. A request that ended a standby tells the driver
+    /// of the wake here, before the command is dispatched.
+    fn connecting(
+        &mut self,
+        device: &str,
+        ended_standby: bool,
+        effects: &mut Vec<Effect>,
+    ) -> Option<String> {
+        let mut woken = false;
+        if ended_standby {
+            let start = effects.len();
+            self.refresh_wanted(effects);
+            woken = effects[start..].iter().any(|effect| {
+                matches!(effect, Effect::Use { device: used, woken: true, .. } if used == device)
+            });
+        }
+        let record = self.devices.get(device)?;
+        let connecting = record.wanted && record.connection == DeviceConnection::Connecting;
+        let waits = record.reported
+            && record.connection != DeviceConnection::Connected
+            && (connecting || woken);
+        waits.then(|| device.to_owned())
     }
 
     /// Tells the driver for which devices it changed whether a Remote uses them, and which
@@ -1380,6 +1528,7 @@ impl Core {
     ) {
         // A Remote should not send requests in standby. If it does, it is awake: a safety net
         // for a missing `exit_standby`, logged to see how often it happens.
+        let mut ended_standby = false;
         if let Some(session) = self.sessions.get_mut(&conn)
             && msg != AUTH
             && session.authenticated
@@ -1391,6 +1540,7 @@ impl Core {
                 session.missed_changes.clear();
             }
             self.end_standby(conn, effects);
+            ended_standby = true;
         }
         let Some(session) = self.sessions.get_mut(&conn) else {
             return;
@@ -1532,7 +1682,7 @@ impl Core {
                 send(outgoing::entity_states(id, &states));
             }
             Ok(R2Request::EntityCommand) => {
-                let Some(command) = wire::data::<wire::EntityCommand>(data) else {
+                let Some(mut command) = wire::data::<wire::EntityCommand>(data) else {
                     return send(bad_request());
                 };
                 let Some(record) = self.entities.get(&command.entity_id) else {
@@ -1548,12 +1698,32 @@ impl Core {
                     let (entity, cmd_id) = (command.entity_id, command.cmd_id);
                     return self.voice_start(conn, id, entity, &cmd_id, &params, effects);
                 }
+                let press_and_hold = record.def.entity_type == EntityType::Remote.as_ref()
+                    && (record.def.features.iter())
+                        .any(|feature| feature == IntgRemoteFeature::StopSend.as_ref());
+                let device = record.device.clone();
+                let mut params = command.params.take().unwrap_or_default();
+                let mut connecting = device
+                    .as_deref()
+                    .and_then(|device| self.connecting(device, ended_standby, effects));
+                // Without press-and-hold and without a hold, the lane plays no part here.
+                if press_and_hold || !self.holds.is_empty() {
+                    let lane = lane_of(&command.entity_id, device.as_deref());
+                    let hold_input = (&command, &mut params, &mut connecting);
+                    if press_and_hold && self.press_and_hold(conn, id, &lane, hold_input, effects) {
+                        return;
+                    }
+                    // A hold owns its lane: any other command ends it first.
+                    self.end_hold(&lane, ReleaseReason::Replaced, effects);
+                }
                 effects.push(Effect::Dispatch(Dispatch {
                     conn,
                     req_id: id,
                     entity_id: command.entity_id,
                     cmd_id: command.cmd_id,
-                    params: command.params.unwrap_or_default(),
+                    params,
+                    hold: None,
+                    connecting,
                 }));
             }
             Ok(request @ (R2Request::BrowseMedia | R2Request::SearchMedia)) => {
@@ -1655,8 +1825,14 @@ impl Core {
             return;
         }
         match R2Event::from_str(msg) {
-            Ok(R2Event::EnterStandby) => session.standby = true,
-            Ok(R2Event::Disconnect) => session.connected = false,
+            Ok(R2Event::EnterStandby) => {
+                session.standby = true;
+                self.end_holds_of(conn, effects);
+            }
+            Ok(R2Event::Disconnect) => {
+                session.connected = false;
+                self.end_holds_of(conn, effects);
+            }
             Ok(R2Event::Connect) => {
                 session.connected = true;
                 // The Remote asks to connect again: each device it uses wakes up, also when it
@@ -1677,6 +1853,117 @@ impl Core {
             }
             Ok(R2Event::ExitStandby) => self.end_standby(conn, effects),
             Ok(_) | Err(_) => debug!(conn, msg, "ignored event"),
+        }
+    }
+
+    /// Handles a command for a remote entity with press-and-hold, if it is part of a hold:
+    /// the start of a hold, a keep-alive, or `stop_send` while the entity holds a button.
+    /// Returns `false` for any other command, which then ends the hold of the lane. It takes
+    /// `params` only when it starts a hold.
+    fn press_and_hold(
+        &mut self,
+        conn: ConnId,
+        req_id: u32,
+        lane: &str,
+        (command, params, connecting): (
+            &wire::EntityCommand,
+            &mut Map<String, Value>,
+            &mut Option<String>,
+        ),
+        effects: &mut Vec<Effect>,
+    ) -> bool {
+        let ok = |effects: &mut Vec<Effect>| {
+            let message = outgoing::ok(req_id);
+            effects.push(Effect::Send { conn, message });
+        };
+        let entity_id = &command.entity_id;
+        let held = self
+            .holds
+            .get(lane)
+            .filter(|hold| &hold.entity_id == entity_id);
+        if command.cmd_id == IntgRemoteCommand::StopSend.as_ref() {
+            let named = params.get("command").and_then(Value::as_str);
+            // The Remote sends no command today: it releases what the entity holds.
+            if held.is_none_or(|hold| named.is_some_and(|named| named != hold.command)) {
+                return false;
+            }
+            self.end_hold(lane, ReleaseReason::Released, effects);
+            ok(effects);
+            return true;
+        }
+        let pressed = params.get("press") == Some(&Value::Bool(true));
+        let name = params.get("command").and_then(Value::as_str);
+        let (true, Some(name)) = (
+            pressed && command.cmd_id == IntgRemoteCommand::SendCmd.as_ref(),
+            name.filter(|name| !name.is_empty()),
+        ) else {
+            return false;
+        };
+        self.last_hold_id += 1;
+        let generation = self.last_hold_id;
+        let timer = Effect::StartHoldTimer {
+            lane: lane.to_owned(),
+            generation,
+        };
+        // The same button, still held: answered here, the handler has the hold.
+        if let Some(hold) = self.holds.get_mut(lane)
+            && &hold.entity_id == entity_id
+            && hold.command == name
+        {
+            hold.generation = generation;
+            hold.conn = conn;
+            effects.push(timer);
+            ok(effects);
+            return true;
+        }
+        self.end_hold(lane, ReleaseReason::Replaced, effects);
+        let hold = Hold {
+            id: generation,
+            entity_id: entity_id.clone(),
+            conn,
+            command: name.to_owned(),
+            generation,
+        };
+        debug!(conn, entity = entity_id, command = name, "hold");
+        effects.push(Effect::Dispatch(Dispatch {
+            conn,
+            req_id,
+            entity_id: entity_id.clone(),
+            cmd_id: command.cmd_id.clone(),
+            params: std::mem::take(params),
+            hold: Some(HoldStart {
+                id: hold.id,
+                command: hold.command.clone(),
+            }),
+            connecting: connecting.take(),
+        }));
+        effects.push(timer);
+        self.holds.insert(lane.to_owned(), hold);
+        true
+    }
+
+    /// Ends the hold of the lane, if it has one.
+    fn end_hold(&mut self, lane: &str, reason: ReleaseReason, effects: &mut Vec<Effect>) {
+        if let Some(hold) = self.holds.remove(lane) {
+            debug!(
+                entity = hold.entity_id,
+                command = hold.command,
+                ?reason,
+                "hold ended"
+            );
+            effects.push(Effect::EndHold {
+                hold: hold.id,
+                reason,
+            });
+        }
+    }
+
+    /// Ends the holds of a Remote that is gone.
+    fn end_holds_of(&mut self, conn: ConnId, effects: &mut Vec<Effect>) {
+        let lanes = self.holds.iter().filter(|(_, hold)| hold.conn == conn);
+        let lanes: Vec<String> = lanes.map(|(lane, _)| lane.clone()).collect();
+        for lane in lanes {
+            self.end_hold(&lane, ReleaseReason::RemoteGone, effects);
         }
     }
 
@@ -1844,6 +2131,9 @@ mod tests {
                 }
                 Effect::Close { conn, code } => json!({ "close": conn, "code": code }),
                 Effect::StartAuthTimer { conn } => json!({ "auth_timer": conn }),
+                Effect::Connection { device, connection } => {
+                    json!({ "connection": device, "state": format!("{connection:?}") })
+                }
                 Effect::Use {
                     device,
                     wanted,
@@ -1874,6 +2164,8 @@ mod tests {
                     }
                 },
                 Effect::AbortSetup { setup } => json!({ "abort_setup": setup }),
+                #[cfg(feature = "artwork")]
+                Effect::Artwork { used, unused } => json!({ "used": used, "unused": unused }),
                 Effect::StartVoice { session, info } => json!({
                     "start_voice": session,
                     "entity": info.entity_id,
@@ -1899,13 +2191,28 @@ mod tests {
                     "req_id": req_id,
                     "search": matches!(query, MediaQuery::Search(_)),
                 }),
-                Effect::Dispatch(dispatch) => json!({
-                    "dispatch": dispatch.entity_id,
-                    "cmd_id": dispatch.cmd_id,
-                    "params": dispatch.params,
-                    "from": dispatch.conn,
-                    "req_id": dispatch.req_id,
-                }),
+                Effect::Dispatch(dispatch) => {
+                    let mut s = json!({
+                        "dispatch": dispatch.entity_id,
+                        "cmd_id": dispatch.cmd_id,
+                        "params": dispatch.params,
+                        "from": dispatch.conn,
+                        "req_id": dispatch.req_id,
+                    });
+                    if let Some(hold) = &dispatch.hold {
+                        s["hold"] = json!({ "id": hold.id, "command": hold.command });
+                    }
+                    if let Some(device) = &dispatch.connecting {
+                        s["connecting"] = json!(device);
+                    }
+                    s
+                }
+                Effect::StartHoldTimer { lane, generation } => {
+                    json!({ "hold_timer": lane, "generation": generation })
+                }
+                Effect::EndHold { hold, reason } => {
+                    json!({ "end_hold": hold, "reason": format!("{reason:?}") })
+                }
             })
             .collect()
     }
@@ -2856,6 +3163,171 @@ mod tests {
         assert_eq!(summary(&effects)[0]["params"], json!({ "brightness": 50 }));
     }
 
+    /// A core with Remote 1 and 2, and the device `tv` with the remote `r`, which has
+    /// press-and-hold, and the switch `s`; the remote `plain` has no press-and-hold.
+    fn core_with_remote() -> Core {
+        use crate::entity::Remote;
+        let mut core = core_with(&[1, 2]);
+        core.add_device("tv".into(), T).unwrap();
+        add_to(
+            &mut core,
+            "tv",
+            Remote::entity("r", "R").with_press_and_hold(),
+        );
+        add_to(&mut core, "tv", Switch::entity("s", "S"));
+        add(&mut core, Remote::entity("plain", "Plain"));
+        core
+    }
+
+    fn press(core: &mut Core, conn: ConnId, req_id: u32, entity: &str, key: &str) -> Vec<Value> {
+        let params = json!({ "command": key, "repeat": 4, "press": true });
+        let command = json!({ "entity_id": entity, "cmd_id": "send_cmd", "params": params });
+        summary(&core.handle(request(conn, req_id, "entity_command", Some(command))))
+    }
+
+    fn command(
+        core: &mut Core,
+        req_id: u32,
+        entity: &str,
+        cmd_id: &str,
+        params: Value,
+    ) -> Vec<Value> {
+        let command = json!({ "entity_id": entity, "cmd_id": cmd_id, "params": params });
+        summary(&core.handle(request(1, req_id, "entity_command", Some(command))))
+    }
+
+    fn answered(conn: ConnId, req_id: u32) -> Value {
+        json!({ "to": conn, "msg": "result", "req_id": req_id, "code": 200 })
+    }
+
+    fn end_hold(hold: u64, reason: &str) -> Value {
+        json!({ "end_hold": hold, "reason": reason })
+    }
+
+    fn timer(generation: u64) -> Value {
+        json!({ "hold_timer": "device:tv", "generation": generation })
+    }
+
+    #[test]
+    fn a_held_button_is_one_hold_and_one_release() {
+        let mut core = core_with_remote();
+        let params = json!({ "command": "VOLUME_UP", "repeat": 4, "press": true });
+        // The first request of the held button starts the hold.
+        assert_eq!(
+            press(&mut core, 1, 10, "r", "VOLUME_UP"),
+            [
+                json!({
+                    "dispatch": "r", "cmd_id": "send_cmd", "params": params, "from": 1,
+                    "req_id": 10, "hold": { "id": 1, "command": "VOLUME_UP" }
+                }),
+                timer(1),
+            ]
+        );
+        // The others are answered by the library, and restart the keep-alive limit.
+        assert_eq!(
+            press(&mut core, 1, 11, "r", "VOLUME_UP"),
+            [timer(2), answered(1, 11)]
+        );
+        assert!(
+            core.handle(Input::HoldTimeout {
+                lane: "device:tv".into(),
+                generation: 1
+            })
+            .is_empty()
+        );
+        // The release, as the Remote sends it today: without the command.
+        assert_eq!(
+            command(&mut core, 12, "r", "stop_send", json!({})),
+            [end_hold(1, "Released"), answered(1, 12)]
+        );
+        // With nothing held, `stop_send` goes to the handler as a stop.
+        assert_eq!(
+            command(&mut core, 13, "r", "stop_send", json!({})),
+            [
+                json!({ "dispatch": "r", "cmd_id": "stop_send", "params": {}, "from": 1, "req_id": 13 })
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hold_ends_by_the_keep_alive_limit_and_when_the_remote_is_gone() {
+        let mut core = core_with_remote();
+        press(&mut core, 1, 10, "r", "VOLUME_UP");
+        let timeout = Input::HoldTimeout {
+            lane: "device:tv".into(),
+            generation: 1,
+        };
+        assert_eq!(
+            summary(&core.handle(timeout)),
+            [end_hold(1, "KeepAliveTimeout")]
+        );
+
+        press(&mut core, 1, 11, "r", "VOLUME_UP");
+        assert_eq!(
+            summary(&core.handle(event(1, "enter_standby"))),
+            [end_hold(2, "RemoteGone")]
+        );
+
+        press(&mut core, 2, 12, "r", "VOLUME_UP");
+        // Another Remote's disconnect does not end it.
+        assert!(summary(&core.handle(Input::Disconnected { conn: 1 })).is_empty());
+        assert_eq!(
+            summary(&core.handle(Input::Disconnected { conn: 2 })),
+            [end_hold(3, "RemoteGone")]
+        );
+    }
+
+    #[test]
+    fn another_command_of_the_device_ends_a_hold_first() {
+        let mut core = core_with_remote();
+        press(&mut core, 1, 10, "r", "VOLUME_UP");
+        let effects = command(&mut core, 11, "s", "on", json!({}));
+        assert_eq!(effects[0], end_hold(1, "Replaced"));
+        assert_eq!(effects[1]["dispatch"], "s");
+
+        // Another held button of the same entity.
+        press(&mut core, 1, 12, "r", "VOLUME_UP");
+        let effects = press(&mut core, 1, 13, "r", "VOLUME_DOWN");
+        assert_eq!(effects[0], end_hold(2, "Replaced"));
+        assert_eq!(
+            effects[1]["hold"],
+            json!({ "id": 3, "command": "VOLUME_DOWN" })
+        );
+
+        // A `stop_send` of another command does not release it, and stops as a command.
+        let effects = command(
+            &mut core,
+            14,
+            "r",
+            "stop_send",
+            json!({ "command": "MUTE" }),
+        );
+        assert_eq!(effects[0], end_hold(3, "Replaced"));
+        assert_eq!(effects[1]["cmd_id"], "stop_send");
+    }
+
+    #[test]
+    fn a_hold_ends_when_its_entity_is_removed() {
+        let mut core = core_with_remote();
+        press(&mut core, 1, 10, "r", "VOLUME_UP");
+        let effects = core.handle(Input::RemoveEntity {
+            id: "r".into(),
+            instance: T,
+        });
+        assert_eq!(summary(&effects)[0], end_hold(1, "Removed"));
+    }
+
+    #[test]
+    fn a_remote_without_press_and_hold_gets_the_requests_as_they_are() {
+        let mut core = core_with_remote();
+        for req_id in [10, 11] {
+            let effects = press(&mut core, 1, req_id, "plain", "VOLUME_UP");
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0]["req_id"], req_id);
+            assert!(effects[0].get("hold").is_none());
+        }
+    }
+
     #[test]
     fn an_invalid_command_is_not_dispatched() {
         let mut core = core_with(&[1]);
@@ -3046,13 +3518,16 @@ mod tests {
         .unwrap()
     }
 
+    /// The effects of a connection report, without its `Connection` effect.
     fn connection(core: &mut Core, device: &str, connection: DeviceConnection) -> Vec<Effect> {
         let device = device.to_owned();
-        core.handle(Input::SetConnection {
+        let effects = core.handle(Input::SetConnection {
             device,
             instance: T,
             connection,
-        })
+        });
+        let reported = |effect: &Effect| matches!(effect, Effect::Connection { .. });
+        effects.into_iter().filter(|e| !reported(e)).collect()
     }
 
     /// The states in the `entity_states` response for Remote 1, by entity id.
@@ -3354,6 +3829,70 @@ mod tests {
         // The connection of the device does not matter.
         core.handle(request(1, 4, "subscribe_events", ids(&["x1"])));
         assert!(wanted(&connection(&mut core, "x", Unreachable)).is_empty());
+    }
+
+    #[test]
+    fn a_command_waits_while_its_device_connects() {
+        let mut core = core_with(&[1]);
+        core.add_device("x".into(), T).unwrap();
+        add_to(&mut core, "x", Switch::entity("x1", "X1"));
+        add(&mut core, Switch::entity("solo", "Solo"));
+        let on = |core: &mut Core, entity: &str, req_id| {
+            let command = json!({ "entity_id": entity, "cmd_id": "on" });
+            summary(&core.handle(request(1, req_id, "entity_command", Some(command))))
+        };
+        let subscribe = json!({ "entity_ids": ["x1"] });
+        core.handle(request(1, 1, "subscribe_events", Some(subscribe)));
+
+        // The driver never reported a connection: no wait.
+        assert_eq!(on(&mut core, "x1", 2)[0].get("connecting"), None);
+        // Connecting while used: the command waits.
+        connection(&mut core, "x", DeviceConnection::Connecting);
+        assert_eq!(on(&mut core, "x1", 3)[0]["connecting"], "x");
+        // Connected, unreachable or disconnected: no wait; an entity without a device neither.
+        for state in [Connected, Unreachable, Disconnected] {
+            connection(&mut core, "x", state);
+            assert_eq!(
+                on(&mut core, "x1", 4)[0].get("connecting"),
+                None,
+                "{state:?}"
+            );
+        }
+        assert_eq!(on(&mut core, "solo", 5)[0].get("connecting"), None);
+
+        // A command that ends the standby wakes the device first, then waits for it, also
+        // with the stale state from before the standby.
+        core.handle(event(1, "enter_standby"));
+        let effects = on(&mut core, "x1", 6);
+        let at = |key: &str| effects.iter().position(|e| e.get(key).is_some());
+        assert!(at("woken") < at("dispatch"), "{effects:?}");
+        assert_eq!(effects[at("dispatch").unwrap()]["connecting"], "x");
+        // Connected in standby, as a driver that keeps the connection: no wait.
+        core.handle(event(1, "enter_standby"));
+        connection(&mut core, "x", Connected);
+        let effects = on(&mut core, "x1", 7);
+        let dispatch = effects
+            .iter()
+            .find(|e| e.get("dispatch").is_some())
+            .unwrap();
+        assert_eq!(dispatch.get("connecting"), None, "{effects:?}");
+    }
+
+    #[test]
+    fn each_connection_report_is_an_effect() {
+        let mut core = core_with(&[1]);
+        core.add_device("x".into(), T).unwrap();
+        let report = |core: &mut Core, connection| {
+            summary(&core.handle(Input::SetConnection {
+                device: "x".into(),
+                instance: T,
+                connection,
+            }))
+        };
+        let reported = json!({ "connection": "x", "state": "Connecting" });
+        assert_eq!(report(&mut core, Connecting), std::slice::from_ref(&reported));
+        // The same state again is a report as well.
+        assert_eq!(report(&mut core, Connecting), [reported]);
     }
 
     #[test]
@@ -4846,6 +5385,197 @@ mod tests {
                     prop_assert_eq!(wanted, uses_tv, "after {:?}", step);
                 }
             }
+        }
+    }
+
+    #[cfg(feature = "artwork")]
+    mod artwork {
+        use super::*;
+
+        const PLAYER: &str = "media_player";
+
+        /// The base of the artwork URLs of each Remote: they are connected through different
+        /// addresses.
+        fn base(conn: ConnId) -> &'static str {
+            match conn {
+                1 => "http://127.0.0.1:9090",
+                _ => "http://nas.example:9999",
+            }
+        }
+
+        /// The messages as the Remotes get them: name, receiver and data.
+        fn delivered(effects: &[Effect]) -> Vec<(ConnId, String, Value)> {
+            let sent = effects.iter().filter_map(|effect| match effect {
+                Effect::Send { conn, message } => {
+                    let mut message = message.clone();
+                    crate::artwork::complete(&mut message, base(*conn));
+                    let msg = message.msg.unwrap_or_default();
+                    Some((*conn, msg, message.msg_data.unwrap_or_default()))
+                }
+                _ => None,
+            });
+            sent.collect()
+        }
+
+        /// The image URL each Remote gets in the `entity_change` events.
+        fn images(effects: &[Effect]) -> Vec<(ConnId, Value)> {
+            let changes = delivered(effects).into_iter();
+            let changes = changes.filter(|(_, msg, _)| msg == "entity_change");
+            changes
+                .map(|(conn, _, data)| (conn, data["attributes"]["media_image_url"].clone()))
+                .collect()
+        }
+
+        /// What the store is told about the artwork in use.
+        fn tracked(effects: &[Effect]) -> Vec<(Vec<String>, Vec<String>)> {
+            let tracked = effects.iter().filter_map(|effect| match effect {
+                Effect::Artwork { used, unused } => Some((used.clone(), unused.clone())),
+                _ => None,
+            });
+            tracked.collect()
+        }
+
+        fn reference(name: &str) -> Value {
+            json!(format!("uc-artwork:{name}/normal"))
+        }
+
+        fn url(conn: ConnId, name: &str) -> Value {
+            json!(format!("{}/artwork/{name}/normal", base(conn)))
+        }
+
+        fn player(id: &str, name: &str) -> Entity<Raw> {
+            let image =
+                RawUpdate::new().set("media_image_url", format!("uc-artwork:{name}/normal"));
+            Raw::entity(PLAYER, id, "Player").with_attributes(image)
+        }
+
+        fn strings(names: &[&str]) -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        }
+
+        #[test]
+        fn each_remote_gets_urls_with_its_own_address() {
+            let mut core = core_with(&[1, 2]);
+            core.handle(request(1, 3, "get_entity_states", None));
+            subscribe(&mut core, 1, &["mp"]);
+            subscribe(&mut core, 2, &["mp"]);
+
+            // Added and updated.
+            let effects = add(&mut core, player("mp", "abc"));
+            assert_eq!(images(&effects), [(1, url(1, "abc")), (2, url(2, "abc"))]);
+            let effects = update(
+                &mut core,
+                "mp",
+                json!({ "media_image_url": reference("def") }),
+            );
+            assert_eq!(images(&effects), [(1, url(1, "def")), (2, url(2, "def"))]);
+            // The same artwork again: nothing is sent.
+            let effects = update(
+                &mut core,
+                "mp",
+                json!({ "media_image_url": reference("def") }),
+            );
+            assert!(effects.is_empty(), "{effects:?}");
+
+            // The states on request.
+            let effects = core.handle(request(2, 4, "get_entity_states", None));
+            let states = &delivered(&effects)[0].2;
+            assert_eq!(states[0]["attributes"]["media_image_url"], url(2, "def"));
+
+            // A new subscription.
+            core.handle(request(
+                1,
+                5,
+                "unsubscribe_events",
+                Some(json!({ "entity_ids": ["mp"] })),
+            ));
+            let effects = subscribe(&mut core, 1, &["mp"]);
+            assert_eq!(images(&effects), [(1, url(1, "def"))]);
+
+            // The end of standby.
+            core.handle(event(2, "enter_standby"));
+            let effects = update(
+                &mut core,
+                "mp",
+                json!({ "media_image_url": reference("ghi") }),
+            );
+            assert_eq!(images(&effects), [(1, url(1, "ghi"))]);
+            let effects = core.handle(event(2, "exit_standby"));
+            assert_eq!(images(&effects), [(2, url(2, "ghi"))]);
+
+            // A value of the driver stays as it is.
+            let own = json!("http://192.0.2.5/cover.jpg?t=1");
+            let effects = update(&mut core, "mp", json!({ "media_image_url": own }));
+            assert_eq!(images(&effects), [(1, own.clone()), (2, own)]);
+        }
+
+        #[test]
+        fn thumbnails_of_media_answers_get_the_address_of_their_remote() {
+            let mut core = core_with(&[1, 2]);
+            let item = json!({ "media_id": "1", "title": "A", "thumbnail": reference("abc") });
+            for conn in [1, 2] {
+                let answer = json!({ "media": { "media_id": "r", "title": "R", "items": [item] } });
+                let effects = core.handle(Input::MediaFinished {
+                    conn,
+                    req_id: 4,
+                    result: Ok(MediaAnswer::Browse(answer)),
+                });
+                let (_, msg, data) = &delivered(&effects)[0];
+                assert_eq!(msg, "media_browse");
+                assert_eq!(data["media"]["items"][0]["thumbnail"], url(conn, "abc"));
+
+                let answer = json!({ "media": [item] });
+                let effects = core.handle(Input::MediaFinished {
+                    conn,
+                    req_id: 5,
+                    result: Ok(MediaAnswer::Search(answer)),
+                });
+                let (_, msg, data) = &delivered(&effects)[0];
+                assert_eq!(msg, "media_search");
+                assert_eq!(data["media"][0]["thumbnail"], url(conn, "abc"));
+            }
+        }
+
+        #[test]
+        fn the_store_is_told_which_artwork_is_in_use() {
+            let mut core = core(None);
+            let effects = add(&mut core, player("a", "abc"));
+            assert_eq!(tracked(&effects), [(strings(&["abc"]), vec![])]);
+            // Another entity with the same artwork counts on its own.
+            let effects = add(&mut core, player("b", "abc"));
+            assert_eq!(tracked(&effects), [(strings(&["abc"]), vec![])]);
+
+            let all_sizes = json!({
+                "media_image_url": reference("def"),
+                "media_image_url_small": "uc-artwork:def/small",
+            });
+            let effects = update(&mut core, "a", all_sizes);
+            assert_eq!(tracked(&effects), [(strings(&["def"]), strings(&["abc"]))]);
+            // Other attributes change nothing.
+            assert!(tracked(&update(&mut core, "a", json!({ "media_title": "T" }))).is_empty());
+
+            // Cleared.
+            let cleared = json!({ "media_image_url": null, "media_image_url_small": null });
+            let effects = update(&mut core, "a", cleared);
+            assert_eq!(tracked(&effects), [(vec![], strings(&["def"]))]);
+
+            // Removed, also with its device.
+            assert_eq!(
+                tracked(&remove(&mut core, "b")),
+                [(vec![], strings(&["abc"]))]
+            );
+            core.add_device("hub".into(), T).unwrap();
+            let entity = player("c", "ghi");
+            let added = core.add_entity(
+                entity.def,
+                entity.attributes,
+                T,
+                Some(("hub".into(), T)),
+                false,
+            );
+            assert_eq!(tracked(&added.unwrap()), [(strings(&["ghi"]), vec![])]);
+            let (_, effects) = core.remove_device("hub", T);
+            assert_eq!(tracked(&effects), [(vec![], strings(&["ghi"]))]);
         }
     }
 }

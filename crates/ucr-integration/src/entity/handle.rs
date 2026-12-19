@@ -103,6 +103,7 @@ async fn add_with<K: EntityKind>(
         return Err(Error::InvalidEntity("the id is empty".into()));
     }
     K::validate(&entity.def.features, &entity.def.options).map_err(Error::InvalidEntity)?;
+    super::rules::warn_long_names(entity.id(), &entity.def.options);
     let handle = EntityHandle::new(entity.id(), commands.clone());
     // The handler first, so that the first command for the entity finds it.
     let Registered { key, removed } = lane.register(handle.clone(), handler).await?;
@@ -359,6 +360,7 @@ impl<K: EntityKind> EntityHandle<K> {
             )));
         }
         K::validate(&entity.def.features, &entity.def.options).map_err(Error::InvalidEntity)?;
+        super::rules::warn_long_names(entity.id(), &entity.def.options);
         let (reply, result) = oneshot::channel();
         let def = entity.def;
         let instance = self.instance;
