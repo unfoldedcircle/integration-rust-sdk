@@ -11,6 +11,9 @@ _Changes in the next release_
 
 ### Added
 
+- `DeviceStore::settled()` waits until each follower of the list (`changes()`) has applied it: has asked for its next
+  change, and there was none. The standard setup flow waits for it, at most 5 seconds, before it ends a setup that
+  changed the list, so that a Remote that asks for the entities when the setup ends finds those of a new device (#183).
 - Artwork downloads ask well-known media servers for the image at the size the library needs: built-in size rules for
   Plex transcode URLs, Jellyfin and Emby image URLs, the size suffix of Google's image servers and YouTube `sddefault`
   thumbnails, on by default. A driver adds its own with `ArtworkConfig::size_rule` (a `SizeRule` or a closure) and turns

@@ -389,6 +389,12 @@ such as the address or the credentials.
 `next()` returns removed devices first, then changed and added ones in the order of the list. A reader that is late
 gets fewer changes, never wrong ones: a device that was added and removed meanwhile doesn't appear.
 
+**The end of a setup waits for the reader.** A follower has applied the list once it calls `next()` again and there is
+no change. The standard setup flow ends a setup that changed the list only then, so a Remote that asks for the entities
+when the setup ends finds those of a new device. So handle a change in the loop, as above, before asking for the next
+one; work that can come later, such as connecting, may run on another task. A follower that is not read delays the end
+of each setup by 5 seconds: drop it. `DeviceStore::settled()` is the same wait, for a setup of the driver's own.
+
 ### Reading and changing the list
 
 | Method of `DeviceStore` | What it does |
@@ -398,6 +404,7 @@ gets fewer changes, never wrong ones: a device that was added and removed meanwh
 | `update(id, change)` | changes the stored device in place, such as an address the driver learned |
 | `add_or_update(device)`, `remove(id)`, `clear()`, `replace(devices)` | change the list |
 | `changes()` | follows the list |
+| `settled()` | waits until each follower has applied the list |
 
 In the standard flow the setup changes the list. The driver uses `update` for what it learns itself: it changes the
 device as it is stored at that moment, so new credentials that a setup stored meanwhile are not overwritten with an

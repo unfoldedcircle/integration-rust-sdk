@@ -4,6 +4,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
+use std::time::Duration;
 
 use rust_fsm::StateMachine;
 use tracing::{debug, error, warn};
@@ -20,6 +21,9 @@ use crate::i18n::Args;
 use crate::setup::{
     AbortSignal, Confirmation, Field, Form, InputValues, SetupContext, SetupError, SetupErrorKind,
 };
+
+/// How long the end of a setup waits for the driver to apply the stored devices.
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The actions of the library in the menu.
 const ADD: &str = "add";
@@ -894,6 +898,17 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
             error!(%error, "the devices of the driver cannot be stored");
             SetupError::other(self.text("error.not_stored"))
         })?;
+        // The driver adds the entities of a new device when it reads the change: a Remote that
+        // asks for the entities when the setup ends finds them.
+        if tokio::time::timeout(SETTLE_LIMIT, flow.devices.settled())
+            .await
+            .is_err()
+        {
+            warn!(
+                limit = ?SETTLE_LIMIT,
+                "the driver has not applied the stored devices in time, the setup ends all the same"
+            );
+        }
         Ok(Event::Stored)
     }
 }
