@@ -571,7 +571,6 @@ pub(crate) fn check(features: &[String], options: &Map<String, Value>) -> Result
     for name in &simple {
         check_name(name).map_err(|problem| format!("simple command `{name}` {problem}"))?;
     }
-    rules::warn_long_names("simple commands", simple.iter().map(String::as_str));
     let has = |feature: &str| features.iter().any(|f| f == feature);
     let commands = Commands {
         simple: &simple,

@@ -385,7 +385,8 @@ _Changes in the next release_
   simple command names, and numbers that are not finite. An update leaves out a number that is not finite, with a
   warning, instead of sending `null`. IR emitter ports have ids of 1 to 32 and names of 1 to 50 characters; a voice
   assistant has 1 or 2 channels, a sample rate of the Integration API and profile names of 1 to 50 characters. A
-  simple command name has up to 60 characters; one over the 20 the Integration API states is taken with a warning.
+  simple command name has up to 60 characters; one over the 20 the Integration API states is taken with a warning,
+  one per entity with its id, logged again only when the entity's long names change (#184).
 - A setup page is sent even with a number or an image it cannot carry: the value is left out or limited, with a
   warning; a number value that cannot be sent is 0, or the nearest limit when 0 is out of the range. A mDNS TXT value over 255 bytes is cut instead of stopping the advertisement.
 - `driver_version.name` is the name of the driver (in English, or else another language), not its id.

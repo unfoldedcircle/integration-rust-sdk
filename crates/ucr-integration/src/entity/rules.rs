@@ -3,7 +3,9 @@
 //!
 //! [`EntityKind::validate`]: super::EntityKind::validate
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 use tracing::warn;
@@ -93,25 +95,46 @@ pub(crate) const COMMAND_NAME: usize = 20;
 /// keeps them; users have them in activities and on pages.
 pub(crate) const MAX_COMMAND_NAME: usize = 60;
 
-/// Logs one warning for the command names of an entity that are longer than the Integration
-/// API states, naming the first of them.
-pub(crate) fn warn_long_names<'a>(entity_part: &str, names: impl IntoIterator<Item = &'a str>) {
-    let mut long = names
-        .into_iter()
-        .filter(|n| n.chars().count() > COMMAND_NAME);
-    if let Some(first) = long.next() {
-        let count = 1 + long.count();
+/// The entities, with their long simple command names, that [`warn_long_names`] has logged.
+static LOGGED_LONG_NAMES: Mutex<BTreeSet<(String, Vec<String>)>> = Mutex::new(BTreeSet::new());
+
+/// Logs one warning for the simple command names of an entity that are longer than the
+/// Integration API states, naming the first of them. An entity is logged once in the process,
+/// and again only when these names change: not at each add or redefinition of the entity.
+pub(crate) fn warn_long_names(entity_id: &str, options: &Map<String, Value>) {
+    if let Some(long) = long_names(entity_id, options) {
         warn!(
-            count,
-            first,
-            "{entity_part}: command names over {COMMAND_NAME} characters, longer than the Integration API states"
+            entity = entity_id,
+            count = long.len(),
+            first = long[0],
+            "simple command names over {COMMAND_NAME} characters, longer than the Integration API states"
         );
     }
 }
 
+/// The long simple command names of an entity, if it has any that were not logged for it.
+fn long_names(entity_id: &str, options: &Map<String, Value>) -> Option<Vec<String>> {
+    let names = options.get("simple_commands").and_then(Value::as_array)?;
+    let long: Vec<String> = names
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| name.chars().count() > COMMAND_NAME)
+        .map(str::to_owned)
+        .collect();
+    if long.is_empty() {
+        return None;
+    }
+    let mut logged = LOGGED_LONG_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    logged
+        .insert((entity_id.to_owned(), long.clone()))
+        .then_some(long)
+}
+
 /// The names in a list option must be simple command names: up to 60 characters, uppercase
 /// letters, digits and `/_.:+#*°@%()?-`. A name over 20 characters, the length the Integration
-/// API states, is taken with a warning.
+/// API states, is taken; [`warn_long_names`] logs it.
 pub(crate) fn command_names(options: &Map<String, Value>, name: &str) -> Result<(), String> {
     let Some(names) = options.get(name).and_then(Value::as_array) else {
         return Ok(());
@@ -127,7 +150,6 @@ pub(crate) fn command_names(options: &Map<String, Value>, name: &str) -> Result<
             ));
         }
     }
-    warn_long_names(&format!("options.{name}"), names);
     Ok(())
 }
 
@@ -139,6 +161,24 @@ mod tests {
 
     fn options(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn long_names_are_logged_once_per_entity_and_names() {
+        let long = "A_COMMAND_NAME_OVER_20_CHARACTERS";
+        let set = options(json!({ "simple_commands": ["SHORT", long] }));
+        let id = "rules.long_names";
+        assert_eq!(long_names(id, &set), Some(vec![long.to_owned()]));
+        assert_eq!(long_names(id, &set), None);
+        // Another entity, and other names.
+        assert!(long_names("rules.long_names_2", &set).is_some());
+        let changed =
+            options(json!({ "simple_commands": [long, "ANOTHER_NAME_OVER_20_CHARACTERS"] }));
+        assert_eq!(long_names(id, &changed).map(|names| names.len()), Some(2));
+        assert_eq!(
+            long_names(id, &options(json!({ "simple_commands": ["SHORT"] }))),
+            None
+        );
     }
 
     #[test]
