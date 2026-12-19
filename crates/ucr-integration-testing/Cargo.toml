@@ -1,6 +1,6 @@
 [package]
 name = "ucr-integration-testing"
-description = "Remote simulator for testing integration drivers built with ucr-integration"
+description = "A scripted test client in the Remote's place, for testing integration drivers built with ucr-integration"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

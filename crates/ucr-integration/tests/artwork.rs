@@ -26,7 +26,7 @@ use ucr_integration::entity::{
 };
 use ucr_integration::media::{BrowseRequest, BrowseResult, MediaBrowser, MediaItem};
 use ucr_integration::{IntegrationBuilder, IntegrationHandle};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -133,8 +133,8 @@ async fn driver(
 }
 
 /// A Remote that subscribed to all entities and read their states.
-async fn remote(addr: SocketAddr) -> RemoteSimulator {
-    let mut remote = RemoteSimulator::connect(addr).await.unwrap();
+async fn remote(addr: SocketAddr) -> TestRemote {
+    let mut remote = TestRemote::connect(addr).await.unwrap();
     remote.request("subscribe_events", None).await.unwrap();
     remote.request("get_entity_states", None).await.unwrap();
     common::drain(&mut remote).await;
@@ -375,7 +375,7 @@ async fn a_page_of_deferred_artwork_is_answered_at_once() {
         covers.map(|cover| artwork.defer(cover)).collect()
     };
     let (driver, _player) = driver(config(&dir), |builder| builder, items).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let browse = json!({ "entity_id": "mp", "paging": { "page": 1, "limit": 50 } });
     let page = remote.request("browse_media", Some(browse)).await.unwrap();
     let items = page["msg_data"]["media"]["items"]
@@ -487,7 +487,7 @@ mod download {
             urls.map(|url| handle.artwork().defer(url)).collect()
         };
         let (driver, _) = driver(config(dir), configure, items).await;
-        let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+        let mut remote = TestRemote::connect(driver.addr).await.unwrap();
         let browse = json!({ "entity_id": "mp", "paging": { "page": 1, "limit": 20 } });
         let page = remote.request("browse_media", Some(browse)).await.unwrap();
         let items = page["msg_data"]["media"]["items"].as_array().unwrap();
@@ -515,8 +515,8 @@ mod download {
         while count.load(Ordering::Relaxed) == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        let mut first = RemoteSimulator::connect(driver.addr).await.unwrap();
-        let mut second = RemoteSimulator::connect(driver.addr).await.unwrap();
+        let mut first = TestRemote::connect(driver.addr).await.unwrap();
+        let mut second = TestRemote::connect(driver.addr).await.unwrap();
         for remote in [&mut first, &mut second] {
             let version = remote.request("get_driver_version", None).await.unwrap();
             assert_eq!(version["code"], 200);
@@ -533,7 +533,7 @@ mod download {
             slow.push(request(driver.addr, url).await);
         }
         // A Remote is still served.
-        let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+        let mut remote = TestRemote::connect(driver.addr).await.unwrap();
         assert_eq!(
             remote.request("get_driver_version", None).await.unwrap()["code"],
             200

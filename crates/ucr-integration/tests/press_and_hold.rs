@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::Driver;
 use serde_json::{Value, json};
 use ucr_integration::entity::{CommandError, CommandHandler, EntityHandle, Remote, RemoteCommand};
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 /// A remote entity that records its commands.
 #[derive(Clone, Default)]
@@ -54,14 +54,14 @@ impl CommandHandler<Remote> for Tv {
     }
 }
 
-async fn start() -> (Driver, Tv, RemoteSimulator) {
+async fn start() -> (Driver, Tv, TestRemote) {
     let driver = Driver::start().await;
     let tv = Tv::default();
     let entity = Remote::entity("remote.tv", "TV")
         .with_simple_commands(["VOLUME_UP", "MUTE"])
         .with_press_and_hold();
     driver.handle.add_entity(entity, tv.clone()).await.unwrap();
-    let remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let remote = TestRemote::connect(driver.addr).await.unwrap();
     (driver, tv, remote)
 }
 
@@ -79,7 +79,7 @@ fn stop_send() -> Option<Value> {
     Some(json!({ "entity_type": "remote", "entity_id": "remote.tv", "cmd_id": "stop_send" }))
 }
 
-async fn ok(remote: &mut RemoteSimulator, data: Option<Value>) {
+async fn ok(remote: &mut TestRemote, data: Option<Value>) {
     let response = remote.request("entity_command", data).await.unwrap();
     assert_eq!(response["code"], 200, "{response}");
 }

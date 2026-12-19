@@ -11,7 +11,7 @@ use ucr_integration::entity::{
     Button, ButtonCommand, CommandError, Entity, EntityHandle, EntityKind, Raw, RawCommand,
     RawUpdate, Switch, SwitchCommand, SwitchFeature, SwitchState,
 };
-use ucr_integration_testing::RemoteSimulator;
+use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(100);
 
@@ -25,7 +25,7 @@ async fn add_switch(driver: &Driver, entity: Entity<Switch>) -> EntityHandle<Swi
     driver.handle.add_entity(entity, handler).await.unwrap()
 }
 
-async fn subscribe(remote: &mut RemoteSimulator, ids: &[&str]) {
+async fn subscribe(remote: &mut TestRemote, ids: &[&str]) {
     let response = remote
         .request("subscribe_events", Some(json!({ "entity_ids": ids })))
         .await
@@ -34,9 +34,9 @@ async fn subscribe(remote: &mut RemoteSimulator, ids: &[&str]) {
     common::drain(remote).await;
 }
 
-/// Waits until the driver knows which entity types the simulated Remote supports: the
-/// simulator answers that request while it waits for the response of another one.
-async fn settled(remote: &mut RemoteSimulator) {
+/// Waits until the driver knows which entity types the test Remote supports: the
+/// test client answers that request while it waits for the response of another one.
+async fn settled(remote: &mut TestRemote) {
     for _ in 0..3 {
         remote.request("get_driver_version", None).await.unwrap();
     }
@@ -58,7 +58,7 @@ async fn entities_added_before_and_after_a_remote_connects_are_available() {
         .with_features([SwitchFeature::OnOff, SwitchFeature::Toggle])
         .with_area("Office");
     add_switch(&driver, desk).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let handler = unused::<Button> as fn(EntityHandle<Button>, ButtonCommand) -> _;
     driver
         .handle
@@ -124,7 +124,7 @@ async fn an_entity_id_can_be_used_once() {
     let error = driver.handle.add_entity(empty, handler).await.unwrap_err();
     assert!(matches!(error, Error::InvalidEntity(_)), "{error}");
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let response = remote
         .request("get_available_entities", None)
         .await
@@ -143,7 +143,7 @@ async fn an_entity_type_the_remote_does_not_know_is_not_offered() {
     driver.handle.add_entity(unknown, handler).await.unwrap();
     add_switch(&driver, Switch::entity("switch.desk", "Desk lamp")).await;
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     settled(&mut remote).await;
     let response = remote
         .request("get_available_entities", None)
@@ -152,7 +152,7 @@ async fn an_entity_type_the_remote_does_not_know_is_not_offered() {
     assert_eq!(entity_ids(&response), ["switch.desk"]);
 
     // A Remote that does not say what it supports is offered everything.
-    let mut silent = RemoteSimulator::builder(driver.addr)
+    let mut silent = TestRemote::builder(driver.addr)
         .manual_answers()
         .connect()
         .await
@@ -167,10 +167,10 @@ async fn an_entity_type_the_remote_does_not_know_is_not_offered() {
 #[tokio::test]
 async fn remotes_are_told_when_entities_appear_change_and_disappear() {
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     settled(&mut remote).await;
     // An older Remote does not understand the events.
-    let mut older = RemoteSimulator::builder(driver.addr)
+    let mut older = TestRemote::builder(driver.addr)
         .manual_answers()
         .connect()
         .await
@@ -242,7 +242,7 @@ async fn remotes_are_told_when_entities_appear_change_and_disappear() {
 #[tokio::test]
 async fn entities_changed_during_standby_are_told_afterwards() {
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     settled(&mut remote).await;
     common::enter_standby(&mut remote).await;
 
@@ -260,7 +260,7 @@ async fn state_reported_before_a_remote_connects_is_kept() {
     let desk = add_switch(&driver, Switch::entity("switch.desk", "Desk lamp")).await;
     desk.update(SwitchState::On).await.unwrap();
 
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["switch.desk"]).await;
     let response = remote.request("get_entity_states", None).await.unwrap();
     assert_eq!(response["msg"], "entity_states");
@@ -279,8 +279,8 @@ async fn remotes_receive_changes_of_the_entities_they_subscribed_to() {
     let driver = Driver::start().await;
     let a = add_switch(&driver, Switch::entity("a", "A")).await;
     let b = add_switch(&driver, Switch::entity("b", "B")).await;
-    let mut first = RemoteSimulator::connect(driver.addr).await.unwrap();
-    let mut second = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut first = TestRemote::connect(driver.addr).await.unwrap();
+    let mut second = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut first, &["a"]).await;
     subscribe(&mut second, &["b"]).await;
 
@@ -320,7 +320,7 @@ async fn only_changed_attributes_are_sent() {
     let sensor = Raw::entity("sensor", "sensor.t", "Temperature")
         .with_attributes(RawUpdate::new().set("state", "ON").set("value", 20));
     let sensor = driver.handle.add_entity(sensor, handler).await.unwrap();
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &[]).await;
 
     let update = RawUpdate::new().set("state", "ON").set("value", 21);
@@ -332,7 +332,7 @@ async fn only_changed_attributes_are_sent() {
 #[tokio::test]
 async fn a_subscription_applies_to_an_entity_that_is_added_later() {
     let driver = Driver::start().await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["switch.later"]).await;
 
     let later = Switch::entity("switch.later", "Later").with_attributes(SwitchState::Off);
@@ -349,7 +349,7 @@ async fn a_subscription_applies_to_an_entity_that_is_added_later() {
 async fn changes_during_standby_are_sent_afterwards() {
     let driver = Driver::start().await;
     let desk = add_switch(&driver, Switch::entity("switch.desk", "Desk lamp")).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["switch.desk"]).await;
     common::enter_standby(&mut remote).await;
 
@@ -380,7 +380,7 @@ async fn many_changes_during_standby_reach_a_remote_that_reads() {
             .await,
         );
     }
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     subscribe(&mut remote, &ids).await;
     common::enter_standby(&mut remote).await;
@@ -400,7 +400,7 @@ async fn many_changes_during_standby_reach_a_remote_that_reads() {
 async fn a_request_ends_the_standby() {
     let driver = Driver::start().await;
     let desk = add_switch(&driver, Switch::entity("switch.desk", "Desk lamp")).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     subscribe(&mut remote, &["switch.desk"]).await;
     common::enter_standby(&mut remote).await;
     desk.update(SwitchState::On).await.unwrap();
@@ -422,7 +422,7 @@ async fn subscribing_sends_the_current_state() {
     let driver = Driver::start().await;
     let desk = Switch::entity("switch.desk", "Desk lamp").with_attributes(SwitchState::On);
     add_switch(&driver, desk).await;
-    let mut remote = RemoteSimulator::connect(driver.addr).await.unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
     // Before the Remote read the states, their response brings them.
     let states = remote.request("get_entity_states", None).await.unwrap();
     assert_eq!(states["msg_data"], json!([]));
