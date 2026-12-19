@@ -76,7 +76,8 @@ Its level, `debug` here, is the default. Its levels per target, `mdns_sd=trace` 
 the level changes while the driver runs.
 
 **The quiet mDNS crate.** The mDNS crate `mdns_sd` floods the output below info. So its records only come through from
-info, whatever the level of the driver, also when the level changes. To see them, name the crate in `RUST_LOG`:
+info, also when the level of the driver is debug or trace, and when the level changes. A lower level, such as warn,
+applies to it as to the others. To see more of it, name the crate in `RUST_LOG`:
 
 ```shell
 RUST_LOG=info,mdns_sd=debug cargo run
@@ -138,7 +139,7 @@ returns changes the levels while the driver runs:
 **A filter** is written as `RUST_LOG` is: a level and `target=level` entries, such as `info,my_driver=debug`. A level
 is a filter too. Its levels are laid over those the driver has without it, by target:
 
-1. the built-in level of `mdns_sd`, info;
+1. the built-in level of `mdns_sd`: info, or the default level if that is lower;
 2. `RUST_LOG`;
 3. the filter of the driver: set with `set_filter`, or kept as an override.
 
