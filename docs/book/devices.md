@@ -253,16 +253,21 @@ The device state of the driver is not touched.
 
 ### When it tries again
 
-The first attempt is made at once. Each further attempt waits: half a second, then twice as long as before, up to 30
-seconds. Each delay is shortened at random by up to a fifth. The delay counts from the start of the attempt that
-failed, so a connect that took long is not followed by the full delay as well. After a connection that was up, it
-counts from its end.
+The first attempt is made at once. Each further attempt waits: half a second, then the delay before times the growth
+factor, twice as long by default, up to 30 seconds. Each delay is shortened at random by up to the jitter, a fifth by
+default. The delay counts from the start of the attempt that failed, so a connect that took long is not followed by the
+full delay as well. After a connection that was up, it counts from its end.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `policy(policy)` | `RetryPolicy::default()` | the whole retry policy: the delays, the growth factor, the jitter and the stable uptime, see below |
 | `backoff(initial, max)` | 500 ms, 30 s | the delay before the second attempt, and the longest delay. Below 50 ms counts as 50 ms |
 | `stable_after(uptime)` | 30 s | how long a connection has to be up for the delays to start over when it ends |
 | `release_grace(grace)` | 5 s | how long the function has to return after `released()` |
+
+`backoff` and `stable_after` change only their own parameters of the policy set so far; a `policy` set after them
+replaces the whole policy. For a growth factor of three, for example:
+`Supervisor::new(&tv).policy(RetryPolicy::default().with_factor(3.0)).backoff(initial, max)`.
 
 A connection that was up for `stable_after` is made again at once when it ends. One that ends sooner counts as a failed
 attempt: a device that drops each connection after a moment is not tried without a pause. Between the end of an
@@ -284,7 +289,8 @@ attempt. This needs unwinding: with `panic = "abort"` in the driver's profile, t
 
 A driver that runs its own connection state machine on `wanted`, `Link::woken` and `set_connection`, for several
 connections of one device for example, can retry as the supervisor does with `supervisor::RetryPolicy`. Its `default()`
-is the policy of `Supervisor::new`, to read: `initial()`, `max()`, `min_gap()`, `stable_after()` and `jitter()`.
+is the policy of `Supervisor::new`, to read: `initial()`, `max()`, `factor()`, `min_gap()`, `stable_after()` and
+`jitter()`.
 `delay(failed, sample)` is the delay after `failed` attempts in a row, with `sample` a random number in `0.0..1.0` that
 picks the jitter (values outside are taken as the nearest end, `NaN` as `0.0`); `random_delay(failed)` picks the sample
 at random, as the supervisor does. `is_stable(uptime)` tells whether a connection counts as stable. No I/O: the driver
@@ -297,6 +303,30 @@ let policy = RetryPolicy::default();
 failed = if policy.is_stable(uptime) { 0 } else { failed + 1 };
 let wait = if failed == 0 { policy.min_gap() } else { policy.random_delay(failed) };
 ```
+
+The driver can set its own parameters, each one optional. A parameter it does not set keeps the library's default,
+and follows it when the library changes it:
+
+| Override | Default | Allowed; beyond it |
+| --- | --- | --- |
+| `with_backoff(initial, max)` | 500 ms, 30 s | initial from 50 ms, below counts as 50 ms; a max below the initial delay counts as the initial delay |
+| `with_factor(factor)` | 2.0 | from 1.0, below counts as 1.0 (every delay the initial one); `NaN` keeps the factor |
+| `with_jitter(jitter)` | 0.2 | `0.0..=1.0`, outside counts as the nearest end; `NaN` keeps the jitter |
+| `with_stable_after(uptime)` | 30 s | any, zero included |
+
+```rust
+use std::time::Duration;
+use ucr_integration::supervisor::RetryPolicy;
+
+// 0.5 s, then twice as long, up to 5 s; the jitter and the stable uptime are the library's.
+let policy = RetryPolicy::default()
+    .with_backoff(Duration::from_millis(500), Duration::from_secs(5))
+    .with_factor(2.0);
+```
+
+A value out of range is never an error. The 50 ms gap cannot be set: `delay` never returns less, also with a jitter
+of 1.0. A delay too long for a `Duration` is the maximum. The same policy can go to a supervisor with
+`Supervisor::policy`.
 
 ### The connection and the commands
 
