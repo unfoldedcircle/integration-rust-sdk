@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -228,6 +229,33 @@ impl DeviceHandle {
                 instance,
                 connection,
             }))
+            .await
+            .map_err(|_| Error::Stopped)
+    }
+
+    /// Sets how long a command for an entity of this device waits for the device to connect,
+    /// in place of [`IntegrationBuilder::connect_wait`](crate::IntegrationBuilder::connect_wait).
+    /// `None` returns to the builder's value; zero turns the wait off for this device. A wait
+    /// over 1.5 seconds can make the Remote show a timeout, while the command is still carried
+    /// out once the device connects within the wait.
+    ///
+    /// A change applies to the commands that arrive after it; a command that waits keeps its
+    /// limit. Setting it for a device that was removed does nothing, also when a device with the
+    /// same id was added since.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Stopped`] if the driver is not running anymore.
+    pub async fn set_connect_wait(&self, wait: Option<Duration>) -> Result<(), Error> {
+        if self.removed() && !self.commands.is_closed() {
+            return Ok(());
+        }
+        self.commands
+            .send(Command::SetConnectWait {
+                device: self.id.to_string(),
+                instance: self.instance,
+                wait,
+            })
             .await
             .map_err(|_| Error::Stopped)
     }
