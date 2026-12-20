@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f5608d4b.js";
+            window.path_to_searchindex_js = "searchindex-3af9352e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -344,7 +344,10 @@ not <code>Connected</code>, and it is <code>Connecting</code> while a Remote use
 once the driver reports another state than <code>Connecting</code>, or when the wait has run out, and answers as always. The
 later commands of the device wait behind it, in order.</p>
 <p><code>IntegrationBuilder::connect_wait</code> sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
-timeout; zero turns it off. It counts toward <code>command_timeout</code>. A device that is <code>Unreachable</code> or <code>Disconnected</code>
+timeout; zero turns it off. <code>DeviceHandle::set_connect_wait</code> sets it for one device, for one that takes longer to
+connect after a wake or one that shouldn’t wait at all; <code>None</code> returns to the builder’s value. A change applies to the
+commands that arrive after it. A wait over 1.5 seconds still carries out the command once the device connects, while
+the Remote may already show a timeout. The wait counts toward <code>command_timeout</code>. A device that is <code>Unreachable</code> or <code>Disconnected</code>
 without a wake, and a device whose driver never reports a connection, don’t hold commands. A driver that reports
 <code>Connecting</code> must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
 time.</p>
