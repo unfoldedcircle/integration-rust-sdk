@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3af9352e.js";
+            window.path_to_searchindex_js = "searchindex-c8d421d1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -209,7 +209,9 @@ disconnect when it is not;</li>
 <li><code>Wanted::woken</code> tells that a Remote starts to use the device, to refresh a connection that may have gone stale: it
 woke up from standby, asked to connect again, or subscribed to the first entity of the device. Keep the work on each
 <code>woken</code> short, since it comes more often than only after standby;</li>
-<li><code>Supervisor</code> does both for you, with a backoff between failed attempts.</li>
+<li><code>Supervisor</code> does both for you, with a backoff between failed attempts. A driver that keeps its own connection
+handling retries with <code>supervisor::RetryPolicy</code> and can set its parameters: the delays, the growth factor, the
+jitter and the stable uptime.</li>
 </ul>
 <p>See the examples <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/device.rs">device</a> and
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/supervisor.rs">supervisor</a>.</p>

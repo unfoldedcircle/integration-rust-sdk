@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3af9352e.js";
+            window.path_to_searchindex_js = "searchindex-c8d421d1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -971,22 +971,26 @@ that has not called <code>connected()</code> yet is ended at once: it has no con
 </ul>
 <p>The device state of the driver is not touched.</p>
 <h3 id="when-it-tries-again"><a class="header" href="#when-it-tries-again">When it tries again</a></h3>
-<p>The first attempt is made at once. Each further attempt waits: half a second, then twice as long as before, up to 30
-seconds. Each delay is shortened at random by up to a fifth. The delay counts from the start of the attempt that
-failed, so a connect that took long is not followed by the full delay as well. After a connection that was up, it
-counts from its end.</p>
+<p>The first attempt is made at once. Each further attempt waits: half a second, then the delay before times the growth
+factor, twice as long by default, up to 30 seconds. Each delay is shortened at random by up to the jitter, a fifth by
+default. The delay counts from the start of the attempt that failed, so a connect that took long is not followed by the
+full delay as well. After a connection that was up, it counts from its end.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Setting</th><th>Default</th><th>What it does</th></tr>
 </thead>
 <tbody>
+<tr><td><code>policy(policy)</code></td><td><code>RetryPolicy::default()</code></td><td>the whole retry policy: the delays, the growth factor, the jitter and the stable uptime, see below</td></tr>
 <tr><td><code>backoff(initial, max)</code></td><td>500 ms, 30 s</td><td>the delay before the second attempt, and the longest delay. Below 50 ms counts as 50 ms</td></tr>
 <tr><td><code>stable_after(uptime)</code></td><td>30 s</td><td>how long a connection has to be up for the delays to start over when it ends</td></tr>
 <tr><td><code>release_grace(grace)</code></td><td>5 s</td><td>how long the function has to return after <code>released()</code></td></tr>
 </tbody>
 </table>
 </div>
+<p><code>backoff</code> and <code>stable_after</code> change only their own parameters of the policy set so far; a <code>policy</code> set after them
+replaces the whole policy. For a growth factor of three, for example:
+<code>Supervisor::new(&amp;tv).policy(RetryPolicy::default().with_factor(3.0)).backoff(initial, max)</code>.</p>
 <p>A connection that was up for <code>stable_after</code> is made again at once when it ends. One that ends sooner counts as a failed
 attempt: a device that drops each connection after a moment is not tried without a pause. Between the end of an
 attempt and the start of the next one there are always at least 50 milliseconds.</p>
@@ -1002,7 +1006,8 @@ attempt. This needs unwinding: with <code>panic = "abort"</code> in the driverâ€
 <h3 id="retrying-without-a-supervisor"><a class="header" href="#retrying-without-a-supervisor">Retrying without a supervisor</a></h3>
 <p>A driver that runs its own connection state machine on <code>wanted</code>, <code>Link::woken</code> and <code>set_connection</code>, for several
 connections of one device for example, can retry as the supervisor does with <code>supervisor::RetryPolicy</code>. Its <code>default()</code>
-is the policy of <code>Supervisor::new</code>, to read: <code>initial()</code>, <code>max()</code>, <code>min_gap()</code>, <code>stable_after()</code> and <code>jitter()</code>.
+is the policy of <code>Supervisor::new</code>, to read: <code>initial()</code>, <code>max()</code>, <code>factor()</code>, <code>min_gap()</code>, <code>stable_after()</code> and
+<code>jitter()</code>.
 <code>delay(failed, sample)</code> is the delay after <code>failed</code> attempts in a row, with <code>sample</code> a random number in <code>0.0..1.0</code> that
 picks the jitter (values outside are taken as the nearest end, <code>NaN</code> as <code>0.0</code>); <code>random_delay(failed)</code> picks the sample
 at random, as the supervisor does. <code>is_stable(uptime)</code> tells whether a connection counts as stable. No I/O: the driver
@@ -1015,6 +1020,34 @@ let policy = RetryPolicy::default();
 failed = if policy.is_stable(uptime) { 0 } else { failed + 1 };
 let wait = if failed == 0 { policy.min_gap() } else { policy.random_delay(failed) };
 <span class="boring">}</span></code></pre>
+<p>The driver can set its own parameters, each one optional. A parameter it does not set keeps the libraryâ€™s default,
+and follows it when the library changes it:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Override</th><th>Default</th><th>Allowed; beyond it</th></tr>
+</thead>
+<tbody>
+<tr><td><code>with_backoff(initial, max)</code></td><td>500 ms, 30 s</td><td>initial from 50 ms, below counts as 50 ms; a max below the initial delay counts as the initial delay</td></tr>
+<tr><td><code>with_factor(factor)</code></td><td>2.0</td><td>from 1.0, below counts as 1.0 (every delay the initial one); <code>NaN</code> keeps the factor</td></tr>
+<tr><td><code>with_jitter(jitter)</code></td><td>0.2</td><td><code>0.0..=1.0</code>, outside counts as the nearest end; <code>NaN</code> keeps the jitter</td></tr>
+<tr><td><code>with_stable_after(uptime)</code></td><td>30 s</td><td>any, zero included</td></tr>
+</tbody>
+</table>
+</div>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use std::time::Duration;
+use ucr_integration::supervisor::RetryPolicy;
+
+// 0.5 s, then twice as long, up to 5 s; the jitter and the stable uptime are the library's.
+let policy = RetryPolicy::default()
+    .with_backoff(Duration::from_millis(500), Duration::from_secs(5))
+    .with_factor(2.0);
+<span class="boring">}</span></code></pre>
+<p>A value out of range is never an error. The 50 ms gap cannot be set: <code>delay</code> never returns less, also with a jitter
+of 1.0. A delay too long for a <code>Duration</code> is the maximum. The same policy can go to a supervisor with
+<code>Supervisor::policy</code>.</p>
 <h3 id="the-connection-and-the-commands"><a class="header" href="#the-connection-and-the-commands">The connection and the commands</a></h3>
 <p>The command handler needs the connection that the connect function made. The example <code>ws_device</code> shares it in an
 <code>Arc&lt;Mutex&lt;Option&lt;_&gt;&gt;&gt;</code>: the connect function puts the client in after <code>connected()</code> and takes it out at the end, and
@@ -2992,7 +3025,9 @@ disconnect when it is not;</li>
 <li><code>Wanted::woken</code> tells that a Remote starts to use the device, to refresh a connection that may have gone stale: it
 woke up from standby, asked to connect again, or subscribed to the first entity of the device. Keep the work on each
 <code>woken</code> short, since it comes more often than only after standby;</li>
-<li><code>Supervisor</code> does both for you, with a backoff between failed attempts.</li>
+<li><code>Supervisor</code> does both for you, with a backoff between failed attempts. A driver that keeps its own connection
+handling retries with <code>supervisor::RetryPolicy</code> and can set its parameters: the delays, the growth factor, the
+jitter and the stable uptime.</li>
 </ul>
 <p>See the examples <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/device.rs">device</a> and
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/supervisor.rs">supervisor</a>.</p>
