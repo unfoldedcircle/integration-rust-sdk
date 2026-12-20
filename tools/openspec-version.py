@@ -77,9 +77,17 @@ def as_tuple(version):
 
 
 def check_latest(pinned):
-    with urllib.request.urlopen(REGISTRY, timeout=30) as response:
-        latest = json.load(response)['version']
-    if as_tuple(latest) <= as_tuple(pinned):
+    try:
+        with urllib.request.urlopen(REGISTRY, timeout=30) as response:
+            latest = json.load(response)['version']
+        newer = as_tuple(latest) > as_tuple(pinned)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        fail('The npm registry gave no OpenSpec version',
+             f'The latest OpenSpec release could not be read from {REGISTRY}:\n\n'
+             f'    {type(e).__name__}: {e}\n\n'
+             f'This is a registry or network failure, not a version mismatch. The pinned version is {pinned};\n'
+             f'run the check again later.\n')
+    if not newer:
         print(f'OpenSpec {pinned} is pinned and is the latest release.')
         return
     fail(f'OpenSpec {latest} is released, this repository uses {pinned}',
@@ -107,8 +115,11 @@ def set_version(version):
     for path, _, old in occurrences():
         if old == version or path in changed:
             continue
-        text = open(path, encoding='utf-8').read()
-        open(path, 'w', encoding='utf-8').write(PIN.sub(f'{PACKAGE}@{version}', text))
+        # newline='' keeps the line endings of the file as they are.
+        with open(path, encoding='utf-8', newline='') as f:
+            text = f.read()
+        with open(path, 'w', encoding='utf-8', newline='') as f:
+            f.write(PIN.sub(f'{PACKAGE}@{version}', text))
         changed.add(path)
     for path in sorted(changed):
         print(f'{path}: {PACKAGE}@{version}')
