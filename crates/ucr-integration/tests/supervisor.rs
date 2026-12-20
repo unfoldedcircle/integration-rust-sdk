@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use ucr_integration::DeviceHandle;
 use ucr_integration::entity::{CommandError, EntityHandle, Switch, SwitchCommand, SwitchState};
-use ucr_integration::supervisor::{ConnectError, Link, Supervisor};
+use ucr_integration::supervisor::{ConnectError, Link, RetryPolicy, Supervisor};
 use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(150);
@@ -175,6 +175,84 @@ async fn a_device_that_cannot_be_reached_is_tried_again_with_a_growing_delay() {
         assert!(*delay >= full * 4 / 5, "{delays:?}");
         assert!(*delay < full + Duration::from_millis(150), "{delays:?}");
     }
+}
+
+/// Runs a supervisor whose connect function fails three times, and returns the delays between
+/// the starts of the attempts.
+async fn delays_of(supervisor: impl FnOnce(&DeviceHandle) -> Supervisor) -> Vec<Duration> {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let times = started.clone();
+    supervisor(&tv).run(move |link| {
+        let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+        times.lock().unwrap().push(Instant::now());
+        let report = report.clone();
+        async move {
+            match attempt {
+                0..3 => Err(unreachable()),
+                _ => stay(link, report).await,
+            }
+        }
+    });
+    let _remote = remote(&driver).await;
+    assert_eq!(next(&mut reports).await, "connected");
+    let started = started.lock().unwrap().clone();
+    started.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+/// Each delay is the full one, shortened by up to a fifth.
+fn assert_delays(delays: &[Duration], full: [u64; 3]) {
+    assert_eq!(delays.len(), 3);
+    for (delay, full) in delays.iter().zip(full) {
+        let full = Duration::from_millis(full);
+        assert!(*delay >= full * 4 / 5, "{delays:?}");
+        assert!(*delay < full + Duration::from_millis(150), "{delays:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_supervisor_waits_with_the_policy_of_the_driver() {
+    // A growth factor of three: 100 ms, 300 ms and 900 ms.
+    let policy = RetryPolicy::default()
+        .with_backoff(Duration::from_millis(100), Duration::from_secs(2))
+        .with_factor(3.0);
+    let delays = delays_of(|tv| Supervisor::new(tv).policy(policy)).await;
+    assert_delays(&delays, [100, 300, 900]);
+}
+
+#[tokio::test]
+async fn a_backoff_after_the_policy_keeps_its_growth_factor() {
+    // Only the delays of the supervisor; the factor of three is the policy's.
+    let policy = RetryPolicy::default().with_factor(3.0);
+    let delays = delays_of(|tv| {
+        Supervisor::new(tv)
+            .policy(policy)
+            .backoff(Duration::from_millis(100), Duration::from_secs(2))
+    })
+    .await;
+    assert_delays(&delays, [100, 300, 900]);
+}
+
+#[tokio::test]
+async fn a_delay_too_long_for_the_timer_waits_for_a_retry() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let supervisor = Supervisor::new(&tv)
+        .backoff(Duration::MAX, Duration::MAX)
+        .run(move |_| {
+            report.send("attempt").unwrap();
+            async { Err(unreachable()) }
+        });
+
+    let _remote = remote(&driver).await;
+    assert_eq!(next(&mut reports).await, "attempt");
+    nothing(&mut reports).await;
+    // The supervisor did not panic: a retry makes the next attempt.
+    supervisor.retry();
+    assert_eq!(next(&mut reports).await, "attempt");
+    nothing(&mut reports).await;
 }
 
 #[tokio::test]

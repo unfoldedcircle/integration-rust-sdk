@@ -11,6 +11,14 @@ _Changes in the next release_
 
 ### Added
 
+- `supervisor::RetryPolicy` can be set, for a driver with its own connection state machine and for a `Supervisor`:
+  `with_backoff(initial, max)`, `with_factor(factor)`, `with_jitter(jitter)` and `with_stable_after(uptime)`, each one
+  optional; a parameter the driver does not set keeps the library's default. `factor()` is the growth factor of the
+  delay, 2.0 by default, which `delay` uses in place of the fixed doubling. `Supervisor::policy(policy)` sets the whole
+  policy; `backoff` and `stable_after` change the policy set so far. A value out of range is taken to the nearest
+  allowed one (initial delay at least 50 ms, maximum at least the initial delay, factor at least 1.0, jitter
+  `0.0..=1.0`); `NaN` keeps the parameter. The 50 ms least gap cannot be set, and `delay` never returns less, also
+  with a jitter of 1.0; a delay too long for a `Duration` is the maximum. The default policy is unchanged (#213).
 - `DeviceHandle::set_connect_wait(Option<Duration>)` sets how long the commands of one device wait for its connection,
   in place of `IntegrationBuilder::connect_wait`, for a device that takes longer after a wake or one that should not
   wait; `None` returns to the builder's value. A change applies to the commands that arrive after it (#208).
@@ -442,5 +450,10 @@ _Changes in the next release_
 - The queue of messages to a Remote counts the steps of the library, not single messages. The end of standby with
   more than 256 changed entities, or a device with more than 256 entities that changed its connection, closed the
   connection of a Remote that read normally.
+
+### Fixed
+
+- A `Supervisor` with a delay too long for its timer, such as `backoff(Duration::MAX, Duration::MAX)`, no longer
+  panics: it waits for a wake or a retry (#213).
 
 ---
