@@ -170,7 +170,10 @@ once the driver reports another state than `Connecting`, or when the wait has ru
 later commands of the device wait behind it, in order.
 
 `IntegrationBuilder::connect_wait` sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
-timeout; zero turns it off. It counts toward `command_timeout`. A device that is `Unreachable` or `Disconnected`
+timeout; zero turns it off. `DeviceHandle::set_connect_wait` sets it for one device, for one that takes longer to
+connect after a wake or one that shouldn't wait at all; `None` returns to the builder's value. A change applies to the
+commands that arrive after it. A wait over 1.5 seconds still carries out the command once the device connects, while
+the Remote may already show a timeout. The wait counts toward `command_timeout`. A device that is `Unreachable` or `Disconnected`
 without a wake, and a device whose driver never reports a connection, don't hold commands. A driver that reports
 `Connecting` must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
 time.

@@ -11,6 +11,9 @@ _Changes in the next release_
 
 ### Added
 
+- `DeviceHandle::set_connect_wait(Option<Duration>)` sets how long the commands of one device wait for its connection,
+  in place of `IntegrationBuilder::connect_wait`, for a device that takes longer after a wake or one that should not
+  wait; `None` returns to the builder's value. A change applies to the commands that arrive after it (#208).
 - `ArtworkStore::keep(source)` loads an image now and keeps it until the driver removes it, for an image the driver
   cannot download again. It replaces the image of its key in all sizes, is never removed to make room, and stays over
   a restart, in `kept` in the cache directory, within `ArtworkConfig::kept_size_mb` (10 by default). A source with the

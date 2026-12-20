@@ -79,6 +79,13 @@ pub(crate) enum Command {
         instance: Instance,
         reply: oneshot::Sender<Result<(), Error>>,
     },
+    /// The driver sets how long the commands of a device wait for its connection; `None` for
+    /// the value of the builder.
+    SetConnectWait {
+        device: String,
+        instance: Instance,
+        wait: Option<Duration>,
+    },
     /// The driver replaces the definition of an entity.
     RedefineEntity {
         def: EntityDef,
@@ -195,6 +202,8 @@ struct Workers {
     ending: Vec<HoldTicket>,
     /// How long a command waits for the connection of its device; zero for not at all.
     connect_wait: Duration,
+    /// The waits set for single devices, by device id, in place of `connect_wait`.
+    device_waits: HashMap<String, Duration>,
     /// The connection each device reported last, by device id, changed at each report.
     connections: HashMap<String, watch::Sender<DeviceConnection>>,
 }
@@ -223,13 +232,15 @@ impl Workers {
             return Err((conn, req_id, not_found(&dispatch.entity_id)));
         };
         let now = tokio::time::Instant::now();
-        let connecting = (dispatch.connecting)
-            .filter(|_| !self.connect_wait.is_zero())
-            .and_then(|device| self.connections.get(&device))
-            .map(|connection| ConnectWait {
+        let connecting = dispatch.connecting.and_then(|device| {
+            let wait = self.device_waits.get(&device).copied();
+            let wait = wait.unwrap_or(self.connect_wait);
+            let connection = self.connections.get(&device).filter(|_| !wait.is_zero())?;
+            Some(ConnectWait {
                 connection: connection.subscribe(),
-                until: now + self.connect_wait,
-            });
+                until: now + wait,
+            })
+        });
         let hold = dispatch.hold.zip(ticket.clone());
         let hold = hold.map(|(hold, ticket)| HeldJob {
             command: hold.command,
@@ -398,6 +409,7 @@ pub(crate) async fn run(
                     // connected is told.
                     wanted.remove(&id);
                     workers.connections.remove(&id);
+                    workers.device_waits.remove(&id);
                 }
                 let _ = reply.send(Ok(()));
                 effects
@@ -410,6 +422,21 @@ pub(crate) async fn run(
                 let (result, effects) = split(core.redefine_entity(def, instance));
                 let _ = reply.send(result);
                 effects
+            }
+            Command::SetConnectWait {
+                device,
+                instance,
+                wait,
+            } => {
+                // Nothing for a device that was removed, also when another device with the
+                // same id was added since.
+                if core.has_device(&device, instance) {
+                    match wait {
+                        Some(wait) => workers.device_waits.insert(device, wait),
+                        None => workers.device_waits.remove(&device),
+                    };
+                }
+                Vec::new()
             }
             Command::RemoveEntity {
                 id,

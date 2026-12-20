@@ -484,6 +484,8 @@ impl IntegrationBuilder {
     /// standby. The wait counts toward the [`command_timeout`](Self::command_timeout), and
     /// later commands of the device wait behind it. The default is 1.5 seconds: longer makes
     /// the Remote show a timeout. Zero turns the wait off.
+    /// [`DeviceHandle::set_connect_wait`](crate::DeviceHandle::set_connect_wait) sets it for
+    /// one device.
     #[must_use]
     pub fn connect_wait(mut self, wait: Duration) -> Self {
         self.connect_wait = wait;
