@@ -384,7 +384,7 @@ _Changes in the next release_
   file always has mode `0600` on Unix.
 - Uses `uc_api` 0.27.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
   `NumberField::steps` takes any number, so that a setup field can step by `0.5`.
-- Implements Integration API 0.20.1 (`INTEGRATION_API_VERSION`).
+- Implements Integration API 0.21.1 (`INTEGRATION_API_VERSION`).
 - `ClimateCommand::HvacMode` is a struct variant with the optional target `temperature` a Remote may send with
   `HEAT` or `COOL`. Handlers match `HvacMode { mode, .. }`.
 - Remote commands keep to the limits of the remote entity documentation: `repeat` up to 100, `delay` and `hold` up to
@@ -423,8 +423,7 @@ _Changes in the next release_
   simple command names, and numbers that are not finite. An update leaves out a number that is not finite, with a
   warning, instead of sending `null`. IR emitter ports have ids of 1 to 32 and names of 1 to 50 characters; a voice
   assistant has 1 or 2 channels, a sample rate of the Integration API and profile names of 1 to 50 characters. A
-  simple command name has up to 60 characters; one over the 20 the Integration API states is taken with a warning,
-  one per entity with its id, logged again only when the entity's long names change (#184).
+  simple command name has up to 60 characters, as Integration API 0.20.2 states.
 - A setup page is sent even with a number or an image it cannot carry: the value is left out or limited, with a
   warning; a number value that cannot be sent is 0, or the nearest limit when 0 is out of the range. A mDNS TXT value over 255 bytes is cut instead of stopping the advertisement.
 - `driver_version.name` is the name of the driver (in English, or else another language), not its id.
