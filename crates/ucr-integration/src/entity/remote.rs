@@ -34,8 +34,8 @@ use crate::Text;
 ///   `press: true`, from its first auto-repeat on, about 600 ms after the press. The first of
 ///   these is the [`Hold`](RemoteCommand::Hold); the library answers the others itself and does
 ///   not pass them on. A held button gets no `Send` before its `Hold`: the Remote sends the tap
-///   at the release of a button that was not held. Until remote-ui#127 is fixed, the Remote
-///   still sends a tap at the press of a physical button, before the hold.
+///   at the release of a button that was not held. Older Remote firmware sends a tap at the
+///   press of a physical button, before the hold.
 /// - The hold ends when the user releases the button (`stop_send`), when no request followed
 ///   for 300 ms, when the Remote is gone or in standby, when another command arrives for an
 ///   entity of the same device, when the entity is removed, and when the driver stops. The
@@ -54,8 +54,9 @@ use crate::Text;
 ///   driver still runs for the entity, such as the repeats of a `Send` it answered early, and
 ///   answer `Ok`, also when nothing runs.
 ///
-/// The press-and-hold messages of the Integration API are documented as a draft; the Remote
-/// sends them to entities with the feature `stop_send`.
+/// The Remote sends the press-and-hold messages, from Integration-API 0.22, to entities with
+/// the feature `press_and_hold`. A Remote before that version does not know the feature and
+/// sends a held button as `Send`s with a repeat count.
 #[derive(Debug, Clone, Copy)]
 pub struct Remote;
 
@@ -79,7 +80,7 @@ impl Entity<Remote> {
                 RemoteFeature::SendCmd => IntgRemoteFeature::SendCmd,
                 RemoteFeature::OnOff => IntgRemoteFeature::OnOff,
                 RemoteFeature::Toggle => IntgRemoteFeature::Toggle,
-                RemoteFeature::PressAndHold => IntgRemoteFeature::StopSend,
+                RemoteFeature::PressAndHold => IntgRemoteFeature::PressAndHold,
             };
             feature.as_ref().to_owned()
         };
@@ -93,7 +94,7 @@ impl Entity<Remote> {
     /// [`with_features`](Self::with_features), which replaces the features.
     #[must_use]
     pub fn with_press_and_hold(mut self) -> Self {
-        let feature = IntgRemoteFeature::StopSend.as_ref();
+        let feature = IntgRemoteFeature::PressAndHold.as_ref();
         if !self.def.features.iter().any(|f| f == feature) {
             self.def.features.push(feature.to_owned());
         }
@@ -154,12 +155,12 @@ pub enum RemoteFeature {
     /// The device has a command that toggles its power.
     Toggle,
     /// A held button arrives as one [`RemoteCommand::Hold`] and one [`RemoteCommand::Release`],
-    /// see [`with_press_and_hold`](Entity::with_press_and_hold). Its name in the Integration API
-    /// is `stop_send`.
+    /// see [`with_press_and_hold`](Entity::with_press_and_hold).
     PressAndHold,
 }
 
-/// Why a hold ended, in [`RemoteCommand::Release`].
+/// Why a hold ended, in [`RemoteCommand::Release`] and
+/// [`MediaPlayerCommand::Release`](super::MediaPlayerCommand::Release).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReleaseReason {
@@ -282,7 +283,8 @@ pub enum RemoteCommand {
     /// [`RemoteFeature::PressAndHold`].
     #[non_exhaustive]
     Stop {
-        /// The command to stop. `None` for all: the Remote sends no command today.
+        /// The command to stop. `None` for all: Remotes before Integration-API 0.22 sent no
+        /// command.
         command: Option<String>,
     },
 }
@@ -562,7 +564,7 @@ mod tests {
             parse("learn", json!({})),
             Err(CommandError::NotImplemented(_))
         ));
-        // `stop_send` with and without the command, as the Remote sends it today.
+        // `stop_send` with the command, and without, as older Remotes sent it.
         assert_eq!(
             parse("stop_send", json!({})),
             Ok(RemoteCommand::Stop { command: None })

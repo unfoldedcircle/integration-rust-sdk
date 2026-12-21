@@ -6,7 +6,7 @@ mod cover;
 mod handle;
 mod ir_emitter;
 mod light;
-mod media_player;
+pub(crate) mod media_player;
 mod number;
 mod params;
 mod raw;

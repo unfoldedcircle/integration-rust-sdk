@@ -43,13 +43,15 @@ _Changes in the next release_
   thumbnails, on by default. A driver adds its own with `ArtworkConfig::size_rule` (a `SizeRule` or a closure) and turns
   the built-in ones off with `builtin_size_rules(false)`. The original URL is the fallback, and the image keeps its name
   (#180).
-- Press-and-hold for the remote entity: `Remote::entity(..).with_press_and_hold()` (feature `stop_send`) gets a held
-  button as one `RemoteCommand::Hold` and one `RemoteCommand::Release { reason: ReleaseReason }`, and a `stop_send`
-  while nothing is held as `RemoteCommand::Stop`. The library answers the repeated requests of a held button, and ends
-  a hold when the button is released, after 300 ms without a request, when the Remote is gone or in standby, when
-  another command of the device arrives, when the entity is removed, and when the driver stops. The order of the
-  commands of a device is kept: a hold owns its device until its release. The example `long_command` sends a held
-  command until its release (#170).
+- Press-and-hold for the remote entity and the media player (Integration-API 0.22): `with_press_and_hold()` (feature
+  `press_and_hold`) gets a held button as one `Hold` and one `Release { reason: ReleaseReason }` of
+  `RemoteCommand` or `MediaPlayerCommand`, and a `stop_send` while nothing is held on a remote entity as
+  `RemoteCommand::Stop`. A media player holds commands without parameters and simple commands, typed, such as
+  `Hold { command: CursorUp }`. The library answers the repeated requests of a held button, and ends a hold when the
+  button is released, after 300 ms without a request, when the Remote is gone or in standby, when another command of
+  the device arrives, when the entity is removed, and when the driver stops. The order of the commands of a device is
+  kept: a hold owns its device until its release. The example `long_command` sends a held command until its release
+  (#170, #215).
 - Artwork with the features `artwork` and `artwork-download`: `IntegrationHandle::artwork()` returns the
   `ArtworkStore`, which loads an image from bytes or a URL, scales it to the size the Remote shows, keeps it in a cache
   with a size limit and serves it on the port of the driver. `MediaPlayerUpdate::artwork` and `MediaItem::artwork`
@@ -376,7 +378,7 @@ _Changes in the next release_
   reason; it comes from the type of the value, not from a file. A store succeeds once the new content has replaced the file, even if the
   directory cannot be synced afterwards. A leftover temporary file of an interrupted store is replaced, so the stored
   file always has mode `0600` on Unix.
-- Uses `uc_api` 0.24.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
+- Uses `uc_api` 0.27.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
   `NumberField::steps` takes any number, so that a setup field can step by `0.5`.
 - Implements Integration API 0.20.1 (`INTEGRATION_API_VERSION`).
 - `ClimateCommand::HvacMode` is a struct variant with the optional target `temperature` a Remote may send with

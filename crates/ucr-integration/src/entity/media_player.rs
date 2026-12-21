@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use uc_api::MediaPlayerAttribute as Attribute;
 
 use super::params::Params;
+use super::remote::ReleaseReason;
 use super::{CommandError, Entity, EntityKind, UNAVAILABLE, UNKNOWN, rules, sealed};
 use crate::Text;
 
@@ -41,6 +42,25 @@ use crate::Text;
 /// To let a Remote browse and search the media of the player, add it with
 /// [`IntegrationHandle::add_media_player`](crate::IntegrationHandle::add_media_player) and a
 /// [`MediaBrowser`](crate::media::MediaBrowser).
+///
+/// # Press and hold
+///
+/// A media player made with [`with_press_and_hold`](Entity::<MediaPlayer>::with_press_and_hold)
+/// gets a held button as one [`MediaPlayerCommand::Hold`] and one
+/// [`MediaPlayerCommand::Release`], for a TV or receiver whose held key has a function of its
+/// own: a volume that ramps, a cursor that moves on, a context menu on a long press of enter.
+///
+/// - A tap is the command, as without the feature. A held button is sent again and again with
+///   `press: true`; the first of these is the `Hold` of the command, such as
+///   `Hold { command: CursorUp }`, and the library answers the others itself.
+/// - Commands without parameters and simple commands can be held, not `On`, `Off` and `Toggle`.
+/// - The hold ends as on the [`Remote`](super::Remote#press-and-hold): when the user releases the
+///   button, after 300 ms without a request, when the Remote is gone or in standby, when another
+///   command arrives for an entity of the same device, when the entity is removed, and when the
+///   driver stops. Every `Hold` the handler was called with is followed by exactly one `Release`
+///   before any other command of the device.
+/// - Start the long press in `Hold` and return: the `Release` waits for the handler to return,
+///   up to the command timeout.
 #[derive(Debug, Clone, Copy)]
 pub struct MediaPlayer;
 
@@ -61,6 +81,19 @@ impl Entity<MediaPlayer> {
     #[must_use]
     pub fn with_features(mut self, features: impl IntoIterator<Item = MediaPlayerFeature>) -> Self {
         self.def.features = features.into_iter().map(|f| f.name()).collect();
+        self
+    }
+
+    /// Adds the feature [`MediaPlayerFeature::PressAndHold`]: a held button arrives as one
+    /// [`MediaPlayerCommand::Hold`] and one [`MediaPlayerCommand::Release`], see the
+    /// [`MediaPlayer`](MediaPlayer#press-and-hold). Call it after
+    /// [`with_features`](Self::with_features), which replaces the features.
+    #[must_use]
+    pub fn with_press_and_hold(mut self) -> Self {
+        let feature = MediaPlayerFeature::PressAndHold.name();
+        if !self.def.features.contains(&feature) {
+            self.def.features.push(feature);
+        }
         self
     }
 
@@ -241,6 +274,10 @@ features! {
     Record,
     /// It has a settings menu.
     Settings,
+    /// A held button arrives as one [`MediaPlayerCommand::Hold`] and one
+    /// [`MediaPlayerCommand::Release`], see
+    /// [`with_press_and_hold`](Entity::<MediaPlayer>::with_press_and_hold).
+    PressAndHold,
     /// It can play a media item by its id.
     PlayMedia,
     /// It can play a media item now, next, or add it to the queue.
@@ -779,6 +816,25 @@ pub enum MediaPlayerCommand {
     /// ([`with_simple_commands`](Entity::<MediaPlayer>::with_simple_commands)). Answer a name
     /// the driver does not know with [`CommandError::NotImplemented`].
     Simple(String),
+    /// A button is held: start the long press of the command, such as
+    /// [`CursorUp`](Self::CursorUp) or a [`Simple`](Self::Simple) command. Only for a player with
+    /// [`MediaPlayerFeature::PressAndHold`], once per hold; a [`Release`](Self::Release) follows.
+    /// Start the long press and return.
+    #[non_exhaustive]
+    Hold {
+        /// The held command.
+        command: Box<MediaPlayerCommand>,
+    },
+    /// The held button is released, or the hold ended otherwise: end the long press of the
+    /// command. Exactly once after every [`Hold`](Self::Hold) the handler was called with, also
+    /// when it failed. The result is only logged.
+    #[non_exhaustive]
+    Release {
+        /// The held command, as in the `Hold`.
+        command: Box<MediaPlayerCommand>,
+        /// Why the hold ended.
+        reason: ReleaseReason,
+    },
 }
 
 impl MediaPlayerCommand {
@@ -811,7 +867,8 @@ impl MediaPlayerCommand {
     /// The command id of the Integration API, as a Remote sends it, such as `play_pause`: for
     /// log lines and error texts, also of a command the driver does not support. The way back
     /// from [`from_name`](Self::from_name). A [`Simple`](Self::Simple) command is its name. A
-    /// [`Digit`](Self::Digit) above 9, which no Remote sends, is named `digit_9`.
+    /// [`Digit`](Self::Digit) above 9, which no Remote sends, is named `digit_9`. A
+    /// [`Hold`](Self::Hold) is named as its command, a [`Release`](Self::Release) `stop_send`.
     ///
     /// The name stays valid after the command is taken apart: a fixed name is a `'static` text,
     /// and only the name of a simple command is copied.
@@ -885,8 +942,22 @@ impl MediaPlayerCommand {
             Self::SelectSoundMode(_) => Wire::SelectSoundMode.as_ref(),
             Self::PlayMedia { .. } => Wire::PlayMedia.as_ref(),
             Self::Simple(name) => return Cow::Owned(name.clone()),
+            Self::Hold { command } => return command.name(),
+            Self::Release { .. } => Wire::StopSend.as_ref(),
         };
         Cow::Borrowed(name)
+    }
+}
+
+/// Whether a media player holds the command `cmd_id` when it comes with `press: true` alone: a
+/// simple command, or a command of the API without parameters other than `on`, `off`, `toggle`
+/// and `stop_send`.
+pub(crate) fn holds(cmd_id: &str) -> bool {
+    use uc_api::MediaPlayerCommand as Wire;
+    match Wire::from_str(cmd_id) {
+        Ok(Wire::On | Wire::Off | Wire::Toggle | Wire::StopSend) => false,
+        Ok(_) => MediaPlayer::parse_command(cmd_id, Map::new()).is_ok(),
+        Err(_) => !cmd_id.is_empty(),
     }
 }
 
@@ -993,6 +1064,16 @@ impl EntityKind for MediaPlayer {
                 }),
             },
             Wire::ClearPlaylist => Command::ClearPlaylist,
+            // The engine answers it for a player with press-and-hold; others do not get it.
+            Wire::StopSend => return Err(CommandError::unknown_command(cmd_id)),
+        })
+    }
+
+    fn held(command: String, release: Option<ReleaseReason>) -> Option<Self::Command> {
+        let command = Box::new(Self::parse_command(&command, Map::new()).ok()?);
+        Some(match release {
+            None => MediaPlayerCommand::Hold { command },
+            Some(reason) => MediaPlayerCommand::Release { command, reason },
         })
     }
 
@@ -1061,10 +1142,79 @@ mod tests {
     }
 
     #[test]
+    fn press_and_hold() {
+        use super::super::ReleaseReason;
+
+        let def = MediaPlayer::entity("m", "M")
+            .with_features([MediaPlayerFeature::DPad])
+            .with_press_and_hold()
+            .with_press_and_hold()
+            .def;
+        assert_eq!(def.features, ["dpad", "press_and_hold"]);
+
+        for held in [
+            "cursor_up",
+            "volume_down",
+            "digit_5",
+            "context_menu",
+            "ZOOM",
+        ] {
+            assert!(super::holds(held), "{held}");
+        }
+        for single in [
+            "on",
+            "off",
+            "toggle",
+            "stop_send",
+            "volume",
+            "seek",
+            "select_source",
+            "",
+        ] {
+            assert!(!super::holds(single), "{single}");
+        }
+
+        let up = || Box::new(MediaPlayerCommand::CursorUp);
+        let hold = MediaPlayer::held("cursor_up".into(), None);
+        assert_eq!(hold, Some(MediaPlayerCommand::Hold { command: up() }));
+        let release = MediaPlayer::held("cursor_up".into(), Some(ReleaseReason::Released));
+        let reason = ReleaseReason::Released;
+        assert_eq!(
+            release,
+            Some(MediaPlayerCommand::Release {
+                command: up(),
+                reason
+            })
+        );
+        let zoom = Box::new(MediaPlayerCommand::Simple("ZOOM".into()));
+        assert_eq!(
+            MediaPlayer::held("ZOOM".into(), None),
+            Some(MediaPlayerCommand::Hold { command: zoom })
+        );
+        assert_eq!(
+            MediaPlayerCommand::Hold { command: up() }.name(),
+            "cursor_up"
+        );
+        assert_eq!(
+            MediaPlayerCommand::Release {
+                command: up(),
+                reason
+            }
+            .name(),
+            "stop_send"
+        );
+        // Only a player with the feature gets it, and then from the engine.
+        assert!(matches!(
+            MediaPlayerCommand::from_name("stop_send", Map::new()),
+            Err(CommandError::NotImplemented(_))
+        ));
+    }
+
+    #[test]
     fn every_feature_has_a_name_of_its_own() {
         let names: std::collections::BTreeSet<_> =
             MediaPlayerFeature::ALL.iter().map(|f| f.name()).collect();
-        assert_eq!(names.len(), 46);
+        assert_eq!(names.len(), 47);
         assert!(names.contains("search_media_classes") && names.contains("color_buttons"));
     }
 
