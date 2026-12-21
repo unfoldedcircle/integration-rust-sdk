@@ -73,6 +73,10 @@ use crate::entity::{EntityHandle, MediaPlayer};
 
 /// The size of the cache on disk if neither the driver nor the environment sets one, in MB.
 const DEFAULT_CACHE_MB: u32 = 100;
+/// The most the kept images may take if the driver sets nothing, in MB.
+const DEFAULT_KEPT_MB: u32 = 10;
+/// The directory of the kept images, in that of the cache.
+const KEPT_DIR: &str = "kept";
 /// How many sources are remembered, besides those of artwork in use.
 const MAX_SOURCES: usize = 1000;
 /// How many bytes of deferred images are kept in memory until they are loaded.
@@ -113,6 +117,7 @@ pub struct ArtworkConfig {
     all_sizes: bool,
     cache_dir: Option<PathBuf>,
     cache_size_mb: Option<u32>,
+    kept_size_mb: Option<u32>,
     #[cfg(feature = "artwork-download")]
     size_rules: size::SizeRules,
 }
@@ -166,6 +171,15 @@ impl ArtworkConfig {
         self
     }
 
+    /// Sets the most the images kept with [`ArtworkStore::keep`] may take, in units of
+    /// 1,000,000 bytes, apart from the cache. The default is 10; 0 keeps none. They are in the
+    /// directory `kept` of the cache directory.
+    #[must_use]
+    pub fn kept_size_mb(mut self, megabytes: u32) -> Self {
+        self.kept_size_mb = Some(megabytes);
+        self
+    }
+
     /// Adds a rule that asks a server for an image at the size the library needs. The rules of
     /// the driver run before the built-in ones, in the order they were added. See
     /// [`SizeRule`]. Needs the feature `artwork-download`.
@@ -211,11 +225,13 @@ impl ArtworkConfig {
         let dir = self
             .cache_dir
             .unwrap_or_else(|| crate::config::data_dir().join("artwork"));
+        let kept = self.kept_size_mb.unwrap_or(DEFAULT_KEPT_MB);
         let settings = Settings {
             delivery: self.delivery,
             all_sizes: self.all_sizes,
             dir: Some(dir),
             limit: u64::from(megabytes) * 1_000_000,
+            kept_limit: u64::from(kept) * 1_000_000,
             #[cfg(feature = "artwork-download")]
             size_rules: self.size_rules,
         };
@@ -231,6 +247,8 @@ pub(crate) struct Settings {
     dir: Option<PathBuf>,
     /// Bytes.
     limit: u64,
+    /// Bytes of kept images.
+    kept_limit: u64,
     #[cfg(feature = "artwork-download")]
     size_rules: size::SizeRules,
 }
@@ -255,6 +273,8 @@ struct Inner {
     delivery: ArtworkDelivery,
     all_sizes: bool,
     cache: Cache,
+    /// The images kept until the driver removes them, if it may keep any.
+    kept: Option<Cache>,
     state: Mutex<State>,
     loads: Mutex<HashMap<String, Load>>,
     /// Counts the calls of `clear`.
@@ -352,10 +372,13 @@ fn not_cached() -> ArtworkError {
 
 impl ArtworkStore {
     pub(crate) fn new(settings: Settings, stop: CancellationToken) -> Self {
+        let kept_dir = settings.dir.as_ref().map(|dir| dir.join(KEPT_DIR));
+        let kept = (settings.kept_limit > 0).then(|| Cache::lasting(kept_dir, settings.kept_limit));
         let inner = Inner {
             delivery: settings.delivery,
             all_sizes: settings.all_sizes,
             cache: Cache::new(settings.dir, settings.limit),
+            kept,
             state: Mutex::default(),
             loads: Mutex::default(),
             cleared: AtomicU64::new(0),
@@ -381,6 +404,7 @@ impl ArtworkStore {
             all_sizes: false,
             dir: None,
             limit: 0,
+            kept_limit: u64::from(DEFAULT_KEPT_MB) * 1_000_000,
             #[cfg(feature = "artwork-download")]
             size_rules: size::SizeRules::default(),
         };
@@ -458,13 +482,12 @@ impl ArtworkStore {
     pub async fn cached(&self, key: &str) -> Option<Artwork> {
         for key in [format!("key:{key}"), format!("url:{key}")] {
             let name = source::name(self.scope.as_deref(), [key.as_str()]);
-            let stem = stem(&name, Size::Normal);
             if self.inner.delivery == ArtworkDelivery::Embedded {
-                if let Some(image) = self.inner.cache.get(&stem).await {
+                if let Some(image) = self.inner.normal(&name).await {
                     let loaded = Loaded { image, kept: true };
                     return self.artwork(&name, loaded).await.ok();
                 }
-            } else if self.inner.cache.contains(&stem).await {
+            } else if self.inner.has_normal(&name).await {
                 return Some(Artwork::reference(name, self.inner.all_sizes));
             }
         }
@@ -503,8 +526,97 @@ impl ArtworkStore {
             state.sources.retain(|name, _| !within(name));
             state.failures.retain(|name, _| !within(name));
         }
-        let removed = self.inner.cache.remove(prefix.as_deref()).await;
+        let mut removed = self.inner.cache.remove(prefix.as_deref()).await;
+        if let Some(kept) = &self.inner.kept {
+            removed = removed.and(kept.remove(prefix.as_deref()).await);
+        }
         removed.map_err(|error| ArtworkError::Storage(error.to_string()))
+    }
+
+    /// Loads an image now and keeps it until the driver removes it with
+    /// [`remove`](Self::remove) or [`clear`](Self::clear): for an image the driver cannot
+    /// download again, such as one that a device serves only for a while. It replaces the image
+    /// of its key, kept or cached, in all sizes. The cache never removes a kept image to make
+    /// room, and it stays over a restart. Use it like any other: an [`ArtworkSource`] with its
+    /// key, or [`cached`](Self::cached).
+    ///
+    /// The kept images have a limit of their own, see [`ArtworkConfig::kept_size_mb`]. With
+    /// fallbacks, the first source that loads is kept.
+    ///
+    /// ```no_run
+    /// # async fn example(store: ucr_integration::artwork::ArtworkStore, banner: Vec<u8>) -> Result<(), ucr_integration::artwork::ArtworkError> {
+    /// use ucr_integration::artwork::ArtworkSource;
+    ///
+    /// // The banner of an app, from a server of the device that stops soon.
+    /// let apps = store.scoped("tv-1");
+    /// apps.keep(ArtworkSource::from(banner).with_key("app:com.example.player")).await?;
+    /// // Later, for the source list or a media item: no download.
+    /// let artwork = apps.cached("app:com.example.player").await;
+    /// // The app was removed.
+    /// apps.remove("app:com.example.player").await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Why the last source could not be loaded; [`ArtworkError::Storage`] if the image does not
+    /// fit in the limit of the kept images, or none may be kept. Nothing is changed then.
+    pub async fn keep(&self, source: impl Into<ArtworkSource>) -> Result<Artwork, ArtworkError> {
+        let Some(kept) = &self.inner.kept else {
+            return Err(ArtworkError::Storage("no images may be kept".into()));
+        };
+        let source = source.into();
+        let mut last = not_cached();
+        for item in &source.items {
+            let image = match self.inner.fetch_and_fit(item.origin.clone()).await {
+                Ok(image) => image,
+                Err(error) => {
+                    last = error;
+                    continue;
+                }
+            };
+            let name = source::name(self.scope.as_deref(), [item.key.as_str()]);
+            if !kept
+                .put(&stem(&name, Size::Normal), &image, &HashSet::new())
+                .await
+            {
+                return Err(ArtworkError::Storage(
+                    "the image does not fit in the limit of the kept images".into(),
+                ));
+            }
+            // The kept image replaces what there was of the name.
+            self.inner.end_load(&name);
+            let prefix = format!("{name}-");
+            let removed = self.inner.cache.remove(Some(&prefix)).await;
+            removed.map_err(|error| ArtworkError::Storage(error.to_string()))?;
+            let whole = self.name_of(&source);
+            self.remember(&whole, source.without_bytes());
+            return self.artwork(&whole, Loaded { image, kept: true }).await;
+        }
+        Err(last)
+    }
+
+    /// Removes the image of a key in the scope, kept or cached, in all sizes: the key of
+    /// [`ArtworkSource::with_key`], or for a URL without a key, the URL, as
+    /// [`cached`](Self::cached) finds it. A load of it that runs ends without keeping it.
+    ///
+    /// # Errors
+    ///
+    /// [`ArtworkError::Storage`] if a file cannot be removed.
+    pub async fn remove(&self, key: &str) -> Result<(), ArtworkError> {
+        for key in [format!("key:{key}"), format!("url:{key}")] {
+            let name = source::name(self.scope.as_deref(), [key.as_str()]);
+            self.inner.end_load(&name);
+            lock(&self.inner.state).sources.remove(&name);
+            let prefix = format!("{name}-");
+            let mut removed = self.inner.cache.remove(Some(&prefix)).await;
+            if let Some(kept) = &self.inner.kept {
+                removed = removed.and(kept.remove(Some(&prefix)).await);
+            }
+            removed.map_err(|error| ArtworkError::Storage(error.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Notes that entities report the artwork of the names `used`, and no longer that of
@@ -563,7 +675,7 @@ impl ArtworkStore {
 
     /// The normal image of the artwork `name`: from the cache, or loaded from its source.
     async fn resolve(&self, name: &str) -> Served {
-        if let Some(image) = self.inner.cache.get(&stem(name, Size::Normal)).await {
+        if let Some(image) = self.inner.normal(name).await {
             self.release(name);
             return Served::Image {
                 image,
@@ -589,7 +701,7 @@ impl ArtworkStore {
         // The first of several sources, which has a name of its own.
         if let [first, _, ..] = source.items.as_slice() {
             let first = source::name(store.scope.as_deref(), [first.key.as_str()]);
-            if let Some(image) = self.inner.cache.get(&stem(&first, Size::Normal)).await {
+            if let Some(image) = self.inner.normal(&first).await {
                 self.release(name);
                 return Served::Image {
                     image,
@@ -678,7 +790,7 @@ impl ArtworkStore {
 
     async fn load_item(&self, item: &source::Item) -> Result<Loaded, ArtworkError> {
         let name = source::name(self.scope.as_deref(), [item.key.as_str()]);
-        if let Some(image) = self.inner.cache.get(&stem(&name, Size::Normal)).await {
+        if let Some(image) = self.inner.normal(&name).await {
             return Ok(Loaded { image, kept: true });
         }
         if let Some(error) = self.inner.failure(&name, item.variant()) {
@@ -839,10 +951,40 @@ impl Inner {
         state.failures.insert(name.to_owned(), failure);
     }
 
+    /// The normal image of a name: kept, or in the cache.
+    async fn normal(&self, name: &str) -> Option<Image> {
+        let stem = stem(name, Size::Normal);
+        if let Some(kept) = &self.kept
+            && let Some(image) = kept.get(&stem).await
+        {
+            return Some(image);
+        }
+        self.cache.get(&stem).await
+    }
+
+    /// Whether the normal image of a name is kept or in the cache.
+    async fn has_normal(&self, name: &str) -> bool {
+        let stem = stem(name, Size::Normal);
+        if let Some(kept) = &self.kept
+            && kept.contains(&stem).await
+        {
+            return true;
+        }
+        self.cache.contains(&stem).await
+    }
+
+    /// Ends a load of the name that runs, and forgets that it failed.
+    fn end_load(&self, name: &str) {
+        if let Some(load) = lock(&self.loads).remove(name) {
+            load.cancel.cancel();
+        }
+        lock(&self.state).failures.remove(name);
+    }
+
     /// Whether the image of artwork is at hand: in the cache, or in the artwork itself.
     async fn holds(&self, artwork: &Artwork) -> bool {
         match &artwork.0 {
-            Form::Reference { name, .. } => self.cache.contains(&stem(name, Size::Normal)).await,
+            Form::Reference { name, .. } => self.has_normal(name).await,
             Form::Embedded(_) => true,
         }
     }
@@ -894,6 +1036,7 @@ mod tests {
             all_sizes: false,
             dir: dir.map(|dir| dir.0.clone()),
             limit,
+            kept_limit: 1_000_000,
             #[cfg(feature = "artwork-download")]
             size_rules: size::SizeRules::default(),
         }
@@ -971,6 +1114,107 @@ mod tests {
 
         // Also after a restart.
         assert_eq!(super::tests::store(&dir).cached("track-1").await, Some(one));
+    }
+
+    /// A store whose cache holds 200 kB and its kept images `kept` bytes.
+    fn keeping(dir: &TestDir, kept: u64) -> ArtworkStore {
+        let settings = Settings {
+            kept_limit: kept,
+            ..settings(Some(dir), ArtworkDelivery::Automatic, 200_000)
+        };
+        ArtworkStore::new(settings, CancellationToken::new())
+    }
+
+    fn keyed(bytes: Bytes, key: &str) -> ArtworkSource {
+        ArtworkSource::from(bytes).with_key(key)
+    }
+
+    #[tokio::test]
+    async fn a_kept_image_stays_when_the_cache_needs_room_and_over_a_restart() {
+        let dir = TestDir::new();
+        let store = keeping(&dir, 1_000_000);
+        let banner = store.keep(keyed(noise(300, 200), "app-1")).await.unwrap();
+        for n in 0..10 {
+            let source = keyed(noise(200, 200), &format!("track-{n}"));
+            store.load(source).await.unwrap();
+        }
+        // The cache made room, but not with the kept image.
+        assert_eq!(store.cached("track-0").await, None);
+        assert_eq!(store.cached("app-1").await, Some(banner.clone()));
+        let (image, _) = served(&store, &banner, Size::Normal).await.unwrap();
+        assert_eq!(image.size(), ImageSize::new(300, 200));
+        assert!(
+            dir.0
+                .join(KEPT_DIR)
+                .join(format!("{}-normal.jpg", name(&banner)))
+                .exists()
+        );
+
+        let store = keeping(&dir, 1_000_000);
+        assert_eq!(store.cached("app-1").await, Some(banner.clone()));
+        // A source with the key gets it without loading its own bytes.
+        let loaded = store.load(keyed(jpeg(30, 30), "app-1")).await.unwrap();
+        let (image, _) = served(&store, &loaded, Size::Normal).await.unwrap();
+        assert_eq!(image.size(), ImageSize::new(300, 200));
+    }
+
+    #[tokio::test]
+    async fn keep_replaces_the_image_of_its_key_in_all_sizes() {
+        let dir = TestDir::new();
+        let store = keeping(&dir, 1_000_000);
+        // Cached before, with a small size made from it.
+        let artwork = store.load(keyed(jpeg(10, 10), "app-1")).await.unwrap();
+        served(&store, &artwork, Size::Small).await.unwrap();
+        assert_eq!(
+            store.keep(keyed(jpeg(20, 20), "app-1")).await,
+            Ok(artwork.clone())
+        );
+        let (small, _) = served(&store, &artwork, Size::Small).await.unwrap();
+        assert_eq!(small.size(), ImageSize::new(20, 20));
+        store.keep(keyed(jpeg(40, 40), "app-1")).await.unwrap();
+        let (normal, _) = served(&store, &artwork, Size::Normal).await.unwrap();
+        assert_eq!(normal.size(), ImageSize::new(40, 40));
+    }
+
+    #[tokio::test]
+    async fn an_image_over_the_limit_of_kept_images_is_not_kept() {
+        let dir = TestDir::new();
+        let store = keeping(&dir, 5_000);
+        let artwork = store.keep(keyed(jpeg(10, 10), "app-1")).await.unwrap();
+        let error = store.keep(keyed(noise(480, 480), "app-1")).await;
+        assert!(matches!(error, Err(ArtworkError::Storage(_))), "{error:?}");
+        let (image, _) = served(&store, &artwork, Size::Normal).await.unwrap();
+        assert_eq!(image.size(), ImageSize::new(10, 10));
+        // Not an image: nothing changes either.
+        let error = store
+            .keep(keyed(b"<html></html>".to_vec().into(), "app-1"))
+            .await;
+        assert_eq!(error, Err(ArtworkError::UnsupportedFormat));
+        assert!(store.cached("app-1").await.is_some());
+
+        let store = keeping(&TestDir::new(), 0);
+        let error = store.keep(keyed(jpeg(10, 10), "app-1")).await;
+        assert!(matches!(error, Err(ArtworkError::Storage(_))), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_key_is_removed_kept_or_cached_and_clear_removes_kept_images() {
+        let dir = TestDir::new();
+        let store = keeping(&dir, 1_000_000).scoped("tv-1");
+        store.keep(keyed(jpeg(10, 10), "app-1")).await.unwrap();
+        store.keep(keyed(jpeg(10, 10), "app-2")).await.unwrap();
+        store.load(keyed(jpeg(10, 10), "track-1")).await.unwrap();
+        store.remove("app-1").await.unwrap();
+        store.remove("track-1").await.unwrap();
+        assert_eq!(store.cached("app-1").await, None);
+        assert_eq!(store.cached("track-1").await, None);
+        assert!(store.cached("app-2").await.is_some());
+
+        let other = store.scoped("tv-2");
+        other.keep(keyed(jpeg(10, 10), "app-2")).await.unwrap();
+        store.clear().await.unwrap();
+        assert_eq!(store.cached("app-2").await, None);
+        assert!(other.cached("app-2").await.is_some());
     }
 
     #[tokio::test]

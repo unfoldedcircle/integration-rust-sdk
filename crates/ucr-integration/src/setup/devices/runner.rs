@@ -4,6 +4,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
+use std::time::Duration;
 
 use rust_fsm::StateMachine;
 use tracing::{debug, error, warn};
@@ -20,6 +21,9 @@ use crate::i18n::Args;
 use crate::setup::{
     AbortSignal, Confirmation, Field, Form, InputValues, SetupContext, SetupError, SetupErrorKind,
 };
+
+/// How long the end of a setup waits for the driver to apply the stored devices.
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The actions of the library in the menu.
 const ADD: &str = "add";
@@ -254,7 +258,12 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
             .filter(|(_, offered)| *offered)
             .map(|(id, _)| ((*id).to_owned(), self.text(&format!("menu.{id}"))))
             .collect();
-        let own = own_actions(flow.setup.menu_actions(), configured, expert);
+        let mut own = own_actions(flow.setup.menu_actions(), configured, expert);
+        // An action for a device needs a device it applies to.
+        own.retain(|action| {
+            !action.for_device
+                || (devices.iter()).any(|device| flow.setup.action_applies(&action.id, device))
+        });
         actions.extend(own.iter().map(|a| (a.id.clone(), a.label.clone())));
         #[cfg(feature = "logging")]
         let log_level = expert && flow.log.is_some();
@@ -317,7 +326,7 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
     }
 
     /// The device for the action of the menu: a page with the configured devices, those with
-    /// settings to configure, or none if there is one.
+    /// settings to configure or that an own action applies to, or none if there is one.
     async fn device(&mut self) -> Result<Event, SetupError> {
         let flow = self.flow;
         let Some(action) = self.device_action.take() else {
@@ -326,8 +335,12 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
         let mut devices = flow.devices.all();
         // The copy the setup works on, for `merge`.
         self.before = Some(devices.clone());
-        if matches!(action, DeviceAction::Configure) {
-            devices.retain(|device| self.configurable(device));
+        match &action {
+            DeviceAction::Configure => devices.retain(|device| self.configurable(device)),
+            DeviceAction::Own(own) => {
+                devices.retain(|device| flow.setup.action_applies(&own.id, device));
+            }
+            DeviceAction::Remove => {}
         }
         // A removal is confirmed on the page, also with one device.
         let remove = matches!(action, DeviceAction::Remove);
@@ -894,6 +907,17 @@ impl<'f, S: DeviceSetup> Run<'f, S> {
             error!(%error, "the devices of the driver cannot be stored");
             SetupError::other(self.text("error.not_stored"))
         })?;
+        // The driver adds the entities of a new device when it reads the change: a Remote that
+        // asks for the entities when the setup ends finds them.
+        if tokio::time::timeout(SETTLE_LIMIT, flow.devices.settled())
+            .await
+            .is_err()
+        {
+            warn!(
+                limit = ?SETTLE_LIMIT,
+                "the driver has not applied the stored devices in time, the setup ends all the same"
+            );
+        }
         Ok(Event::Stored)
     }
 }

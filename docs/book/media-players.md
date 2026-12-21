@@ -129,9 +129,8 @@ against the features of the entity: a handler answers what it does not support w
 
 A command id that is not a command of the Integration API reaches the handler as `Simple`, with its name. This is how
 the commands of `with_simple_commands` arrive. A name has uppercase letters, digits and the characters
-`/_.:+#*°@%()?-`; the Integration API states up to 20 characters, and the library takes a longer name, up to 60, with
-a warning: one per entity, logged again only when its long names change. Since any unknown id arrives as `Simple`,
-answer a name the driver does not know with `NotImplemented`.
+`/_.:+#*°@%()?-`, up to 60 characters. Since any unknown id arrives as `Simple`, answer a name the driver does not know
+with `NotImplemented`.
 From [`tests/media.rs`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/media.rs):
 
 ```rust

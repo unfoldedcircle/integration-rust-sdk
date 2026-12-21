@@ -3,9 +3,7 @@
 //!
 //! [`EntityKind::validate`]: super::EntityKind::validate
 
-use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
-use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 use tracing::warn;
@@ -89,52 +87,11 @@ pub(crate) fn lengths_in_list(
     Ok(())
 }
 
-/// The length of a command name that the Integration API states.
-pub(crate) const COMMAND_NAME: usize = 20;
-/// The longest command name that is taken. Drivers use names over 20 characters and the Remote
-/// keeps them; users have them in activities and on pages.
+/// The longest simple command name, from Integration API 0.20.2 on.
 pub(crate) const MAX_COMMAND_NAME: usize = 60;
 
-/// The entities, with their long simple command names, that [`warn_long_names`] has logged.
-static LOGGED_LONG_NAMES: Mutex<BTreeSet<(String, Vec<String>)>> = Mutex::new(BTreeSet::new());
-
-/// Logs one warning for the simple command names of an entity that are longer than the
-/// Integration API states, naming the first of them. An entity is logged once in the process,
-/// and again only when these names change: not at each add or redefinition of the entity.
-pub(crate) fn warn_long_names(entity_id: &str, options: &Map<String, Value>) {
-    if let Some(long) = long_names(entity_id, options) {
-        warn!(
-            entity = entity_id,
-            count = long.len(),
-            first = long[0],
-            "simple command names over {COMMAND_NAME} characters, longer than the Integration API states"
-        );
-    }
-}
-
-/// The long simple command names of an entity, if it has any that were not logged for it.
-fn long_names(entity_id: &str, options: &Map<String, Value>) -> Option<Vec<String>> {
-    let names = options.get("simple_commands").and_then(Value::as_array)?;
-    let long: Vec<String> = names
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|name| name.chars().count() > COMMAND_NAME)
-        .map(str::to_owned)
-        .collect();
-    if long.is_empty() {
-        return None;
-    }
-    let mut logged = LOGGED_LONG_NAMES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    logged
-        .insert((entity_id.to_owned(), long.clone()))
-        .then_some(long)
-}
-
 /// The names in a list option must be simple command names: up to 60 characters, uppercase
-/// letters, digits and `/_.:+#*°@%()?-`. A name over 20 characters, the length the Integration
-/// API states, is taken; [`warn_long_names`] logs it.
+/// letters, digits and `/_.:+#*°@%()?-`.
 pub(crate) fn command_names(options: &Map<String, Value>, name: &str) -> Result<(), String> {
     let Some(names) = options.get(name).and_then(Value::as_array) else {
         return Ok(());
@@ -164,24 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn long_names_are_logged_once_per_entity_and_names() {
-        let long = "A_COMMAND_NAME_OVER_20_CHARACTERS";
-        let set = options(json!({ "simple_commands": ["SHORT", long] }));
-        let id = "rules.long_names";
-        assert_eq!(long_names(id, &set), Some(vec![long.to_owned()]));
-        assert_eq!(long_names(id, &set), None);
-        // Another entity, and other names.
-        assert!(long_names("rules.long_names_2", &set).is_some());
-        let changed =
-            options(json!({ "simple_commands": [long, "ANOTHER_NAME_OVER_20_CHARACTERS"] }));
-        assert_eq!(long_names(id, &changed).map(|names| names.len()), Some(2));
-        assert_eq!(
-            long_names(id, &options(json!({ "simple_commands": ["SHORT"] }))),
-            None
-        );
-    }
-
-    #[test]
     fn numbers_that_are_not_finite() {
         assert_eq!(option_number(1.5), json!(1.5));
         assert_eq!(option_number(f64::NAN), json!("NaN"));
@@ -203,7 +142,7 @@ mod tests {
         assert!(at_least(&set, "step", 0.01).is_ok());
         let error = command_names(&set, "commands").unwrap_err();
         assert!(error.contains("`Bad`"), "{error}");
-        // Over 20 characters with a warning, over 60 not at all.
+        // Up to 60 characters.
         let set = options(json!({ "commands": ["ZONE2_ON", "A/B:C°(1)?", "A".repeat(60)] }));
         assert!(command_names(&set, "commands").is_ok());
         let set = options(json!({ "commands": ["ZONE2_ON", "A/B:C°(1)?", "A".repeat(61)] }));
