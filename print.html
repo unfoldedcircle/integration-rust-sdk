@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-75981810.js";
+            window.path_to_searchindex_js = "searchindex-bcdc6288.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -1357,9 +1357,8 @@ invalid parameter with a bad request (400): <code>volume</code> above 100, an un
 against the features of the entity: a handler answers what it does not support with <code>CommandError::NotImplemented</code>.</p>
 <p>A command id that is not a command of the Integration API reaches the handler as <code>Simple</code>, with its name. This is how
 the commands of <code>with_simple_commands</code> arrive. A name has uppercase letters, digits and the characters
-<code>/_.:+#*°@%()?-</code>; the Integration API states up to 20 characters, and the library takes a longer name, up to 60, with
-a warning: one per entity, logged again only when its long names change. Since any unknown id arrives as <code>Simple</code>,
-answer a name the driver does not know with <code>NotImplemented</code>.
+<code>/_.:+#*°@%()?-</code>, up to 60 characters. Since any unknown id arrives as <code>Simple</code>, answer a name the driver does not know
+with <code>NotImplemented</code>.
 From <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/media.rs"><code>tests/media.rs</code></a>:</p>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
 </span><span class="boring">fn main() {
