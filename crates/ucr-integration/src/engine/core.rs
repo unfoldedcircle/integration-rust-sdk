@@ -260,6 +260,30 @@ fn lane_of(entity_id: &str, device: Option<&str>) -> String {
     }
 }
 
+/// The kind of an entity with press-and-hold, which says which requests start a hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldKind {
+    /// `send_cmd` with `press: true` holds its `command`.
+    Remote,
+    /// A command with `press: true` alone holds its `cmd_id`.
+    MediaPlayer,
+}
+
+impl HoldKind {
+    /// The kind of the entity, if it has press-and-hold.
+    fn of(def: &EntityDef) -> Option<Self> {
+        let has = |feature: &str| def.features.iter().any(|f| f == feature);
+        if def.entity_type == EntityType::Remote.as_ref() {
+            has(IntgRemoteFeature::PressAndHold.as_ref()).then_some(Self::Remote)
+        } else if def.entity_type == EntityType::MediaPlayer.as_ref() {
+            let feature = uc_api::MediaPlayerFeature::PressAndHold;
+            has(feature.as_ref()).then_some(Self::MediaPlayer)
+        } else {
+            None
+        }
+    }
+}
+
 /// A button held on an entity with press-and-hold. A hold owns the lane of its entity: the
 /// lane of its device, or of the entity alone.
 #[derive(Debug)]
@@ -1698,19 +1722,19 @@ impl Core {
                     let (entity, cmd_id) = (command.entity_id, command.cmd_id);
                     return self.voice_start(conn, id, entity, &cmd_id, &params, effects);
                 }
-                let press_and_hold = record.def.entity_type == EntityType::Remote.as_ref()
-                    && (record.def.features.iter())
-                        .any(|feature| feature == IntgRemoteFeature::StopSend.as_ref());
+                let press_and_hold = HoldKind::of(&record.def);
                 let device = record.device.clone();
                 let mut params = command.params.take().unwrap_or_default();
                 let mut connecting = device
                     .as_deref()
                     .and_then(|device| self.connecting(device, ended_standby, effects));
                 // Without press-and-hold and without a hold, the lane plays no part here.
-                if press_and_hold || !self.holds.is_empty() {
+                if press_and_hold.is_some() || !self.holds.is_empty() {
                     let lane = lane_of(&command.entity_id, device.as_deref());
                     let hold_input = (&command, &mut params, &mut connecting);
-                    if press_and_hold && self.press_and_hold(conn, id, &lane, hold_input, effects) {
+                    if let Some(kind) = press_and_hold
+                        && self.press_and_hold(kind, conn, id, &lane, hold_input, effects)
+                    {
                         return;
                     }
                     // A hold owns its lane: any other command ends it first.
@@ -1856,12 +1880,14 @@ impl Core {
         }
     }
 
-    /// Handles a command for a remote entity with press-and-hold, if it is part of a hold:
-    /// the start of a hold, a keep-alive, or `stop_send` while the entity holds a button.
-    /// Returns `false` for any other command, which then ends the hold of the lane. It takes
-    /// `params` only when it starts a hold.
+    /// Handles a command for an entity with press-and-hold, if it is part of a hold: the start
+    /// of a hold, a keep-alive, or `stop_send` while the entity holds a button; for a media
+    /// player also a `stop_send` that matches no hold, which is answered here. Returns `false`
+    /// for any other command, which then ends the hold of the lane. It takes `params` only when
+    /// it starts a hold.
     fn press_and_hold(
         &mut self,
+        kind: HoldKind,
         conn: ConnId,
         req_id: u32,
         lane: &str,
@@ -1883,8 +1909,14 @@ impl Core {
             .filter(|hold| &hold.entity_id == entity_id);
         if command.cmd_id == IntgRemoteCommand::StopSend.as_ref() {
             let named = params.get("command").and_then(Value::as_str);
-            // The Remote sends no command today: it releases what the entity holds.
+            // Remotes before Integration-API 0.22 sent no command: it releases what the
+            // entity holds.
             if held.is_none_or(|hold| named.is_some_and(|named| named != hold.command)) {
+                // A media player has no repeats that could still run.
+                if kind == HoldKind::MediaPlayer {
+                    ok(effects);
+                    return true;
+                }
                 return false;
             }
             self.end_hold(lane, ReleaseReason::Released, effects);
@@ -1892,11 +1924,17 @@ impl Core {
             return true;
         }
         let pressed = params.get("press") == Some(&Value::Bool(true));
-        let name = params.get("command").and_then(Value::as_str);
-        let (true, Some(name)) = (
-            pressed && command.cmd_id == IntgRemoteCommand::SendCmd.as_ref(),
-            name.filter(|name| !name.is_empty()),
-        ) else {
+        let name = match kind {
+            HoldKind::Remote => (pressed && command.cmd_id == IntgRemoteCommand::SendCmd.as_ref())
+                .then(|| params.get("command").and_then(Value::as_str))
+                .flatten()
+                .filter(|name| !name.is_empty()),
+            HoldKind::MediaPlayer => (pressed
+                && params.len() == 1
+                && crate::entity::media_player::holds(&command.cmd_id))
+            .then_some(command.cmd_id.as_str()),
+        };
+        let Some(name) = name else {
             return false;
         };
         self.last_hold_id += 1;
@@ -3163,10 +3201,11 @@ mod tests {
         assert_eq!(summary(&effects)[0]["params"], json!({ "brightness": 50 }));
     }
 
-    /// A core with Remote 1 and 2, and the device `tv` with the remote `r`, which has
-    /// press-and-hold, and the switch `s`; the remote `plain` has no press-and-hold.
+    /// A core with Remote 1 and 2, and the device `tv` with the remote `r` and the media player
+    /// `m`, which have press-and-hold, and the switch `s`; the remote `plain` and the media
+    /// player `plain_m` have no press-and-hold.
     fn core_with_remote() -> Core {
-        use crate::entity::Remote;
+        use crate::entity::{MediaPlayer, Remote};
         let mut core = core_with(&[1, 2]);
         core.add_device("tv".into(), T).unwrap();
         add_to(
@@ -3174,8 +3213,14 @@ mod tests {
             "tv",
             Remote::entity("r", "R").with_press_and_hold(),
         );
+        add_to(
+            &mut core,
+            "tv",
+            MediaPlayer::entity("m", "M").with_press_and_hold(),
+        );
         add_to(&mut core, "tv", Switch::entity("s", "S"));
         add(&mut core, Remote::entity("plain", "Plain"));
+        add(&mut core, MediaPlayer::entity("plain_m", "Plain"));
         core
     }
 
@@ -3235,10 +3280,22 @@ mod tests {
             })
             .is_empty()
         );
-        // The release, as the Remote sends it today: without the command.
+        // The release names the command.
         assert_eq!(
-            command(&mut core, 12, "r", "stop_send", json!({})),
+            command(
+                &mut core,
+                12,
+                "r",
+                "stop_send",
+                json!({ "command": "VOLUME_UP" })
+            ),
             [end_hold(1, "Released"), answered(1, 12)]
+        );
+        // Older Remotes sent it without the command.
+        press(&mut core, 1, 14, "r", "VOLUME_UP");
+        assert_eq!(
+            command(&mut core, 15, "r", "stop_send", json!({})),
+            [end_hold(3, "Released"), answered(1, 15)]
         );
         // With nothing held, `stop_send` goes to the handler as a stop.
         assert_eq!(
@@ -3315,6 +3372,75 @@ mod tests {
             instance: T,
         });
         assert_eq!(summary(&effects)[0], end_hold(1, "Removed"));
+    }
+
+    #[test]
+    fn a_held_button_of_a_media_player_is_one_hold_and_one_release() {
+        let mut core = core_with_remote();
+        let press = json!({ "press": true });
+        assert_eq!(
+            command(&mut core, 10, "m", "cursor_down", press.clone()),
+            [
+                json!({
+                    "dispatch": "m", "cmd_id": "cursor_down", "params": press, "from": 1,
+                    "req_id": 10, "hold": { "id": 1, "command": "cursor_down" }
+                }),
+                timer(1),
+            ]
+        );
+        assert_eq!(
+            command(&mut core, 11, "m", "cursor_down", press.clone()),
+            [timer(2), answered(1, 11)]
+        );
+        // `stop_send` of another command: answered, the hold goes on.
+        let other = json!({ "command": "cursor_up" });
+        assert_eq!(
+            command(&mut core, 12, "m", "stop_send", other),
+            [answered(1, 12)]
+        );
+        let held = json!({ "command": "cursor_down" });
+        assert_eq!(
+            command(&mut core, 13, "m", "stop_send", held.clone()),
+            [end_hold(1, "Released"), answered(1, 13)]
+        );
+        // With nothing held, too: a media player has no repeats that could still run.
+        assert_eq!(
+            command(&mut core, 14, "m", "stop_send", held),
+            [answered(1, 14)]
+        );
+
+        // A simple command is held by its name.
+        let effects = command(&mut core, 15, "m", "ZOOM", press.clone());
+        assert_eq!(effects[0]["hold"], json!({ "id": 3, "command": "ZOOM" }));
+        // Another command of the device ends it, as on the remote.
+        let effects = command(&mut core, 16, "s", "on", json!({}));
+        assert_eq!(effects[0], end_hold(3, "Replaced"));
+    }
+
+    #[test]
+    fn a_media_player_holds_only_commands_without_parameters() {
+        let mut core = core_with_remote();
+        for (req_id, cmd_id, params) in [
+            (10, "on", json!({ "press": true })),
+            (11, "toggle", json!({ "press": true })),
+            (12, "volume", json!({ "press": true })),
+            (13, "volume", json!({ "press": true, "volume": 20 })),
+            (14, "cursor_up", json!({ "press": true, "repeat": 3 })),
+            (15, "cursor_up", json!({ "press": false })),
+            (16, "cursor_up", json!({})),
+        ] {
+            let effects = command(&mut core, req_id, "m", cmd_id, params);
+            assert_eq!(effects.len(), 1, "{cmd_id}: {effects:?}");
+            assert_eq!(effects[0]["dispatch"], "m", "{cmd_id}");
+            assert!(effects[0].get("hold").is_none(), "{cmd_id}");
+        }
+        // Without the feature: as it is, `stop_send` too.
+        for (req_id, cmd_id) in [(17, "cursor_up"), (18, "stop_send")] {
+            let params = json!({ "press": true });
+            let effects = command(&mut core, req_id, "plain_m", cmd_id, params);
+            assert_eq!(effects.len(), 1, "{cmd_id}: {effects:?}");
+            assert_eq!(effects[0]["dispatch"], "plain_m", "{cmd_id}");
+        }
     }
 
     #[test]
