@@ -139,8 +139,15 @@ impl Entity<Webview> {
     }
 
     /// Sets what a physical button does in the fullscreen web view. The other buttons do
-    /// what the settings of the Remote say. `Home`, `Power` and `Voice` cannot be set, and
-    /// a button the model of the Remote does not have is ignored.
+    /// what the settings of the Remote say. `Power` and `Voice` cannot be set, and a button the
+    /// model of the Remote does not have is ignored.
+    ///
+    /// `Home` closes the web view and shows the home screen by default
+    /// ([`WebviewFunction::Home`]). A page that handles HOME itself can get it, for example as
+    /// [`WebviewKey::BrowserHome`]; [`WebviewButtonAction::Pass`] is not allowed for it. A long
+    /// press of HOME always closes the web view. Another action for HOME needs Remote firmware
+    /// 2.15.0 or newer: an older Remote ignores a web view entity with it, as it does with
+    /// [`WebviewFunction::Home`] or [`WebviewKey::BrowserHome`] for any button.
     #[must_use]
     pub fn with_button(mut self, button: PhysicalButton, action: WebviewButtonAction) -> Self {
         let buttons = self.def.options.entry(BUTTONS).or_insert_with(|| json!({}));
@@ -377,6 +384,9 @@ pub enum WebviewFunction {
     Reload,
     Stop,
     Close,
+    /// Close the web view, together with the screen below it, such as an activity, and show
+    /// the home screen. What HOME does by default. Needs Remote firmware 2.15.0 or newer.
+    Home,
     ToggleNavigation,
     FocusNext,
     FocusPrevious,
@@ -407,6 +417,8 @@ pub enum WebviewKey {
     BrowserForward,
     BrowserRefresh,
     BrowserStop,
+    /// Needs Remote firmware 2.15.0 or newer.
+    BrowserHome,
     Exit,
     AudioVolumeUp,
     AudioVolumeDown,
@@ -755,14 +767,17 @@ mod check {
     fn button((name, action): (&String, &Value)) -> Check {
         let option = format!("buttons.{name}");
         let button = serde_json::from_value::<PhysicalButton>(name.as_str().into());
-        match button {
-            Ok(PhysicalButton::Home | PhysicalButton::Power | PhysicalButton::Voice) => {
+        let button = match button {
+            Ok(PhysicalButton::Power | PhysicalButton::Voice) => {
                 return fail(&option, "a button with a fixed function");
             }
-            Ok(_) => {}
+            Ok(button) => button,
             Err(_) => return fail(&option, "not a button of a Remote"),
-        }
+        };
         match serde_json::from_value::<WebviewButtonAction>(action.clone()) {
+            Ok(WebviewButtonAction::Pass) if button == PhysicalButton::Home => {
+                fail(&option, "pass is not allowed for HOME")
+            }
             Ok(_) => Ok(()),
             Err(_) => fail(&option, "not an action of a button"),
         }
@@ -1011,14 +1026,35 @@ mod tests {
         });
         named(many, "cookies");
 
-        for button in [
-            PhysicalButton::Home,
-            PhysicalButton::Power,
-            PhysicalButton::Voice,
-        ] {
+        for button in [PhysicalButton::Power, PhysicalButton::Voice] {
             let entity = dashboard().with_button(button, WebviewButtonAction::Pass);
             assert!(problem(entity).contains("a button with a fixed function"));
         }
+        // HOME takes any action but `pass`.
+        let entity = dashboard().with_button(PhysicalButton::Home, WebviewButtonAction::Pass);
+        let problem_of_home = problem(entity);
+        assert!(
+            problem_of_home.contains("buttons.HOME"),
+            "{problem_of_home}"
+        );
+        assert!(problem_of_home.contains("pass is not allowed for HOME"));
+        for action in [
+            WebviewKey::BrowserHome.into(),
+            WebviewFunction::Home.into(),
+            WebviewFunction::None.into(),
+        ] {
+            valid(dashboard().with_button(PhysicalButton::Home, action));
+        }
+        let entity = dashboard()
+            .with_button(PhysicalButton::Home, WebviewKey::BrowserHome.into())
+            .with_button(PhysicalButton::Back, WebviewFunction::Home.into());
+        assert_eq!(
+            entity.def.options["buttons"],
+            json!({
+                "HOME": { "action": "key", "key": "BrowserHome" },
+                "BACK": { "action": "function", "function": "home" }
+            })
+        );
         // What only JSON can say.
         let mut entity = dashboard();
         entity

@@ -11,6 +11,10 @@ _Changes in the next release_
 
 ### Added
 
+- The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
+  action but `Pass`, for example `WebviewKey::BrowserHome` for a page that handles HOME itself. New
+  `WebviewFunction::Home`, what HOME does by default, and `WebviewKey::BrowserHome`. A long press of HOME always closes
+  the web view. Needs Remote firmware 2.15.0 or newer: an older Remote ignores a web view entity that uses them.
 - `supervisor::RetryPolicy` can be set, for a driver with its own connection state machine and for a `Supervisor`:
   `with_backoff(initial, max)`, `with_factor(factor)`, `with_jitter(jitter)` and `with_stable_after(uptime)`, each one
   optional; a parameter the driver does not set keeps the library's default. `factor()` is the growth factor of the
