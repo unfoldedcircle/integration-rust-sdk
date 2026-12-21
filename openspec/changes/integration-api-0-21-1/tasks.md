@@ -8,7 +8,7 @@
 ## 2. Checks
 
 - [x] 2.1 Gates, and the contract test against the specification 0.21.1 of core-api `main`
-- [ ] 2.2 The core-api tag `integration-api/v0.21.1` exists, so that CI's contract test passes
+- [x] 2.2 The core-api tag `integration-api/v0.21.1` exists, so that CI's contract test passes
 
 ## Workflow follow-up
 
