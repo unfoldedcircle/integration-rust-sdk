@@ -17,6 +17,32 @@ _Changes in the next release_
   `UnjoinMembers`, `SetGroup`, `GroupVolume`, `GroupVolumeUp`, `GroupVolumeDown`, `GroupMute`, `GroupUnmute` and
   `GroupMuteToggle`. A group member can be a player a Remote has not configured. The library sends at most 64 characters
   of a name and does not limit the lists.
+- The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
+  action but `Pass`, for example `WebviewKey::BrowserHome` for a page that handles HOME itself. New
+  `WebviewFunction::Home`, what HOME does by default, and `WebviewKey::BrowserHome`. A long press of HOME always closes
+  the web view. Needs Remote firmware 2.15.0 or newer: an older Remote ignores a web view entity that uses them.
+- `supervisor::RetryPolicy` can be set, for a driver with its own connection state machine and for a `Supervisor`:
+  `with_backoff(initial, max)`, `with_factor(factor)`, `with_jitter(jitter)` and `with_stable_after(uptime)`, each one
+  optional; a parameter the driver does not set keeps the library's default. `factor()` is the growth factor of the
+  delay, 2.0 by default, which `delay` uses in place of the fixed doubling. `Supervisor::policy(policy)` sets the whole
+  policy; `backoff` and `stable_after` change the policy set so far. A value out of range is taken to the nearest
+  allowed one (initial delay at least 50 ms, maximum at least the initial delay, factor at least 1.0, jitter
+  `0.0..=1.0`); `NaN` keeps the parameter. The 50 ms least gap cannot be set, and `delay` never returns less, also
+  with a jitter of 1.0; a delay too long for a `Duration` is the maximum. The default policy is unchanged (#213).
+- `DeviceHandle::set_connect_wait(Option<Duration>)` sets how long the commands of one device wait for its connection,
+  in place of `IntegrationBuilder::connect_wait`, for a device that takes longer after a wake or one that should not
+  wait; `None` returns to the builder's value. A change applies to the commands that arrive after it (#208).
+- `ArtworkStore::keep(source)` loads an image now and keeps it until the driver removes it, for an image the driver
+  cannot download again. It replaces the image of its key in all sizes, is never removed to make room, and stays over
+  a restart, in `kept` in the cache directory, within `ArtworkConfig::kept_size_mb` (10 by default). A source with the
+  key finds it. `ArtworkStore::remove(key)` removes the image of one key, kept or cached, and `clear` removes the kept
+  images of its scope as well (#193).
+- `DeviceSetup::action_applies(&self, action, device)`: an own menu action for a device applies only to some of the
+  configured devices. The device page lists only those, and the menu leaves the action out when it applies to none.
+  The default is `true` (#194).
+- `DeviceStore::settled()` waits until each follower of the list (`changes()`) has applied it: has asked for its next
+  change, and there was none. The standard setup flow waits for it, at most 5 seconds, before it ends a setup that
+  changed the list, so that a Remote that asks for the entities when the setup ends finds those of a new device (#183).
 - A command waits while its device connects: when the driver has reported a connection of the device before, the
   device is not connected, and it is connecting while a Remote uses it or the command woke it, as a button press that
   wakes a Remote from standby does. The handler gets the command once the device reports another state than
@@ -27,13 +53,15 @@ _Changes in the next release_
   thumbnails, on by default. A driver adds its own with `ArtworkConfig::size_rule` (a `SizeRule` or a closure) and turns
   the built-in ones off with `builtin_size_rules(false)`. The original URL is the fallback, and the image keeps its name
   (#180).
-- Press-and-hold for the remote entity: `Remote::entity(..).with_press_and_hold()` (feature `stop_send`) gets a held
-  button as one `RemoteCommand::Hold` and one `RemoteCommand::Release { reason: ReleaseReason }`, and a `stop_send`
-  while nothing is held as `RemoteCommand::Stop`. The library answers the repeated requests of a held button, and ends
-  a hold when the button is released, after 300 ms without a request, when the Remote is gone or in standby, when
-  another command of the device arrives, when the entity is removed, and when the driver stops. The order of the
-  commands of a device is kept: a hold owns its device until its release. The example `long_command` sends a held
-  command until its release (#170).
+- Press-and-hold for the remote entity and the media player (Integration-API 0.22): `with_press_and_hold()` (feature
+  `press_and_hold`) gets a held button as one `Hold` and one `Release { reason: ReleaseReason }` of
+  `RemoteCommand` or `MediaPlayerCommand`, and a `stop_send` while nothing is held on a remote entity as
+  `RemoteCommand::Stop`. A media player holds commands without parameters and simple commands, typed, such as
+  `Hold { command: CursorUp }`. The library answers the repeated requests of a held button, and ends a hold when the
+  button is released, after 300 ms without a request, when the Remote is gone or in standby, when another command of
+  the device arrives, when the entity is removed, and when the driver stops. The order of the commands of a device is
+  kept: a hold owns its device until its release. The example `long_command` sends a held command until its release
+  (#170, #215).
 - Artwork with the features `artwork` and `artwork-download`: `IntegrationHandle::artwork()` returns the
   `ArtworkStore`, which loads an image from bytes or a URL, scales it to the size the Remote shows, keeps it in a cache
   with a size limit and serves it on the port of the driver. `MediaPlayerUpdate::artwork` and `MediaItem::artwork`
@@ -360,9 +388,9 @@ _Changes in the next release_
   reason; it comes from the type of the value, not from a file. A store succeeds once the new content has replaced the file, even if the
   directory cannot be synced afterwards. A leftover temporary file of an interrupted store is replaced, so the stored
   file always has mode `0600` on Unix.
-- Uses `uc_api` 0.24.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
+- Uses `uc_api` 0.27.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
   `NumberField::steps` takes any number, so that a setup field can step by `0.5`.
-- Implements Integration API 0.20.1 (`INTEGRATION_API_VERSION`).
+- Implements Integration API 0.21.1 (`INTEGRATION_API_VERSION`).
 - `ClimateCommand::HvacMode` is a struct variant with the optional target `temperature` a Remote may send with
   `HEAT` or `COOL`. Handlers match `HvacMode { mode, .. }`.
 - Remote commands keep to the limits of the remote entity documentation: `repeat` up to 100, `delay` and `hold` up to
@@ -401,8 +429,7 @@ _Changes in the next release_
   simple command names, and numbers that are not finite. An update leaves out a number that is not finite, with a
   warning, instead of sending `null`. IR emitter ports have ids of 1 to 32 and names of 1 to 50 characters; a voice
   assistant has 1 or 2 channels, a sample rate of the Integration API and profile names of 1 to 50 characters. A
-  simple command name has up to 60 characters; one over the 20 the Integration API states is taken with a warning,
-  one per entity with its id, logged again only when the entity's long names change (#184).
+  simple command name has up to 60 characters, as Integration API 0.20.2 states.
 - A setup page is sent even with a number or an image it cannot carry: the value is left out or limited, with a
   warning; a number value that cannot be sent is 0, or the nearest limit when 0 is out of the range. A mDNS TXT value over 255 bytes is cut instead of stopping the advertisement.
 - `driver_version.name` is the name of the driver (in English, or else another language), not its id.
@@ -434,5 +461,10 @@ _Changes in the next release_
 - The queue of messages to a Remote counts the steps of the library, not single messages. The end of standby with
   more than 256 changed entities, or a device with more than 256 entities that changed its connection, closed the
   connection of a Remote that read normally.
+
+### Fixed
+
+- A `Supervisor` with a delay too long for its timer, such as `backoff(Duration::MAX, Duration::MAX)`, no longer
+  panics: it waits for a wake or a retry (#213).
 
 ---

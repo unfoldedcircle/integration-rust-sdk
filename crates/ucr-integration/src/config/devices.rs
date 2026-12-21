@@ -1,7 +1,9 @@
 //! The devices a driver is configured with.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -131,9 +133,16 @@ pub struct DeviceStore<D> {
     shared: Arc<Shared<D>>,
 }
 
+/// The list each follower of a store has applied, by the number of the follower: the list it
+/// last found without a change, or `None` before it found one.
+type Applied<D> = watch::Sender<HashMap<u64, Option<Arc<Vec<D>>>>>;
+
 struct Shared<D> {
     file: ConfigStore<Vec<D>>,
     devices: watch::Sender<Arc<Vec<D>>>,
+    /// Apart from the list: a follower must not keep the store alive.
+    applied: Arc<Applied<D>>,
+    next_follower: AtomicU64,
     /// Held while the list is changed, so that the file and the list agree.
     writing: Arc<Mutex<()>>,
     /// How often the file was written, for the tests.
@@ -184,6 +193,8 @@ impl<D: DeviceConfig> DeviceStore<D> {
         let shared = Shared {
             file,
             devices: watch::Sender::new(Arc::new(devices)),
+            applied: Arc::new(watch::Sender::new(HashMap::new())),
+            next_follower: AtomicU64::new(0),
             writing: Arc::new(Mutex::new(())),
             #[cfg(test)]
             writes: std::sync::atomic::AtomicUsize::new(0),
@@ -434,11 +445,41 @@ impl<D: DeviceConfig> DeviceStore<D> {
     /// Follows the list. The first changes are a [`DeviceChange::Added`] for each device
     /// that is configured now, so a driver handles the devices it starts with and the ones
     /// a setup adds later in one place.
+    ///
+    /// The follower has applied the list once it asks for the next change and there is none:
+    /// handle a change, such as adding the entities of a device, before asking for the next
+    /// one. [`settled`](Self::settled) and the end of a setup of the standard flow wait for
+    /// this. Drop a follower that is not read anymore.
     pub fn changes(&self) -> DeviceChanges<D> {
+        let id = self.shared.next_follower.fetch_add(1, Ordering::Relaxed);
+        self.shared.applied.send_modify(|applied| {
+            applied.insert(id, None);
+        });
         DeviceChanges {
             devices: self.shared.devices.subscribe(),
             known: Vec::new(),
+            id,
+            applied: self.shared.applied.clone(),
         }
+    }
+
+    /// Waits until each follower of the list (see [`changes`](Self::changes)) has applied it:
+    /// has asked for its next change, and there was none. Returns at once without followers.
+    /// The standard setup flow waits for this before it ends a setup that changed the list, so
+    /// that a Remote finds the entities of a new device; a driver with a setup of its own can do
+    /// the same. A follower that is not read delays this until it is dropped: wait with a time
+    /// limit.
+    pub async fn settled(&self) {
+        let mut applied = self.shared.applied.subscribe();
+        let devices = &self.shared.devices;
+        // Read again at each change of a follower: a write meanwhile is waited for as well.
+        let _ = applied
+            .wait_for(|applied| {
+                let current = devices.borrow();
+                (applied.values())
+                    .all(|list| list.as_ref().is_some_and(|l| Arc::ptr_eq(l, &current)))
+            })
+            .await;
     }
 }
 
@@ -447,11 +488,29 @@ impl<D: DeviceConfig> DeviceStore<D> {
 /// The changes are the differences between the list as its owner knows it from the changes
 /// so far and the list as it is now. Whoever reads late gets fewer changes, never wrong
 /// ones: a device that was added and removed meanwhile does not appear.
-#[derive(Debug)]
 pub struct DeviceChanges<D> {
     devices: watch::Receiver<Arc<Vec<D>>>,
     /// The list as the changes returned so far describe it.
     known: Vec<D>,
+    /// The number of the follower, in `applied`.
+    id: u64,
+    applied: Arc<Applied<D>>,
+}
+
+impl<D: std::fmt::Debug> std::fmt::Debug for DeviceChanges<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceChanges")
+            .field("known", &self.known)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<D> Drop for DeviceChanges<D> {
+    fn drop(&mut self) {
+        self.applied.send_modify(|applied| {
+            applied.remove(&self.id);
+        });
+    }
 }
 
 impl<D: DeviceConfig> DeviceChanges<D> {
@@ -463,6 +522,17 @@ impl<D: DeviceConfig> DeviceChanges<D> {
             if let Some(change) = self.difference(&current) {
                 return Some(change);
             }
+            // Asked for the next change, and there is none: the list is applied.
+            self.applied.send_if_modified(|applied| {
+                let entry = applied.entry(self.id).or_default();
+                let new = entry
+                    .as_ref()
+                    .is_none_or(|list| !Arc::ptr_eq(list, &current));
+                if new {
+                    *entry = Some(current);
+                }
+                new
+            });
             self.devices.changed().await.ok()?;
         }
     }
@@ -544,6 +614,68 @@ mod tests {
     async fn no_change(changes: &mut DeviceChanges<Tv>) {
         let change = tokio::time::timeout(Duration::from_millis(50), changes.next()).await;
         assert!(change.is_err(), "unexpected change: {change:?}");
+    }
+
+    /// Whether the store is settled within a short time.
+    async fn settled(devices: &DeviceStore<Tv>) -> bool {
+        tokio::time::timeout(Duration::from_millis(50), devices.settled())
+            .await
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn the_store_is_settled_once_each_follower_asked_for_the_next_change() {
+        let dir = TestDir::new();
+        let devices = open(&dir).await;
+        // Without followers.
+        assert!(settled(&devices).await);
+
+        devices.add_or_update(tv("a", "10.0.0.1")).await.unwrap();
+        let mut changes = devices.changes();
+        let mut second = devices.changes();
+        assert!(!settled(&devices).await);
+        assert_eq!(
+            next(&mut changes).await,
+            DeviceChange::Added(tv("a", "10.0.0.1"))
+        );
+        // Handling the change: not applied yet.
+        assert!(!settled(&devices).await);
+        no_change(&mut changes).await;
+        // The second follower has read nothing.
+        assert!(!settled(&devices).await);
+        assert_eq!(
+            next(&mut second).await,
+            DeviceChange::Added(tv("a", "10.0.0.1"))
+        );
+        no_change(&mut second).await;
+        assert!(settled(&devices).await);
+
+        // A write while waiting is waited for as well.
+        devices.add_or_update(tv("b", "10.0.0.2")).await.unwrap();
+        let waiting = tokio::spawn({
+            let devices = devices.clone();
+            async move { devices.settled().await }
+        });
+        let added = |id: &str, address: &str| DeviceChange::Added(tv(id, address));
+        assert_eq!(next(&mut changes).await, added("b", "10.0.0.2"));
+        no_change(&mut changes).await;
+        assert_eq!(next(&mut second).await, added("b", "10.0.0.2"));
+        devices.add_or_update(tv("c", "10.0.0.3")).await.unwrap();
+        assert_eq!(next(&mut second).await, added("c", "10.0.0.3"));
+        no_change(&mut second).await;
+        assert!(!waiting.is_finished());
+        assert_eq!(next(&mut changes).await, added("c", "10.0.0.3"));
+        no_change(&mut changes).await;
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("settled")
+            .unwrap();
+
+        // A follower that is not read counts until it is dropped.
+        let unread = devices.changes();
+        assert!(!settled(&devices).await);
+        drop(unread);
+        assert!(settled(&devices).await);
     }
 
     #[tokio::test]

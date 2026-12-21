@@ -240,21 +240,26 @@ shows how. Don't block the thread in a handler: use asynchronous I/O or `tokio::
 
 ### Press and hold
 
-A `Remote` entity made with `with_press_and_hold()` gets a held button as one `RemoteCommand::Hold` and one
-`RemoteCommand::Release`, instead of a stream of `Send`s with a repeat count. It has the feature `stop_send`, which
-makes the Remote send the messages of press-and-hold; the Integration API documents them as a draft.
+A `Remote` entity or a `MediaPlayer` made with `with_press_and_hold()` gets a held button as one `Hold` and one
+`Release`, instead of a stream of the same command. It has the feature `press_and_hold`, which makes the Remote send
+the messages of press-and-hold from Integration-API 0.22 on. An older Remote doesn't know the feature and sends a held
+button as before: a remote entity gets `Send`s with a repeat count, a media player the command again and again.
 
-| What the user does | What the handler gets |
-| --- | --- |
-| Taps the button | `Send { command, .. }` |
-| Holds it, from the first auto-repeat on, about 600 ms after the press | `Hold { command }`, once; the library answers the repeated requests itself |
-| Releases the held button | `Release { command, reason: ReleaseReason::Released }` |
-| Releases it while nothing is held | `Stop { command: None }`: end what the driver still runs, such as the repeats of a `Send` |
+| What the user does | Remote entity | Media player |
+| --- | --- | --- |
+| Taps the button | `Send { command, .. }` | the command, such as `CursorUp` |
+| Holds it, from the first auto-repeat on, about 600 ms after the press | `Hold { command }`, once | `Hold { command: CursorUp }`, once |
+| Releases the held button | `Release { command, reason: ReleaseReason::Released }` | `Release { command: CursorUp, reason: ReleaseReason::Released }` |
+| Releases it while nothing is held | `Stop { command }`: end what the driver still runs, such as the repeats of a `Send` | nothing, the library answers it |
 
-A held button gets no `Send` before its `Hold`: the Remote sends a tap only at the release of a button that was not
-held, as it does for IR. On-screen buttons already work this way. A physical button still sends a tap at the press,
-before the hold, until [remote-ui#127](https://github.com/unfoldedcircle/remote-ui/issues/127) is fixed; a long press
-of OK then opens the app before the long press arrives.
+The library answers the repeated requests of a held button itself. A held button gets no tap before its `Hold`: the
+Remote sends a tap only at the release of a button that was not held, as it does for IR. Older Remote firmware sends a
+tap at the press of a physical button, before the hold, so that a long press of OK opens the app before the long press
+arrives.
+
+A media player holds commands without parameters, such as `CursorUp`, `VolumeUp` or `ChannelDown`, and simple
+commands, as `Simple("ZOOM")`. `On`, `Off`, `Toggle` and commands with parameters, such as `Volume(20)`, are never
+held.
 
 A hold also ends, with its reason, when no request of the button came for 300 ms (`KeepAliveTimeout`), when the Remote
 disconnects or goes to standby (`RemoteGone`), when another command arrives for an entity of the same device
@@ -269,7 +274,7 @@ nothing runs between a `Hold` and its `Release`.
 - A `Hold` that waited behind other commands while the user released the button is not passed on, and no `Release`
   follows: the device was never told to hold the key.
 - Start the long press in `Hold` and return. The `Release` waits for the handler, up to the command timeout.
-- Answer `Stop` with `Ok`, also when nothing runs.
+- Answer the `Stop` of a remote entity with `Ok`, also when nothing runs.
 
 ```rust
 let remote = Remote::entity("remote.tv", "TV")
@@ -283,9 +288,20 @@ match command {
     RemoteCommand::Stop { .. } => repeats.cancel(),
     // ...
 }
+
+let player = MediaPlayer::entity("media_player.tv", "TV")
+    .with_features([MediaPlayerFeature::DPad, MediaPlayerFeature::VolumeUpDown])
+    .with_press_and_hold();
+
+// In the handler:
+match command {
+    MediaPlayerCommand::Hold { command, .. } => tv.key_down(&command.name()).await?,
+    MediaPlayerCommand::Release { command, .. } => tv.key_up(&command.name()).await?,
+    // ...
+}
 ```
 
-The example `long_command` sends a held command until its release.
+The example `long_command` sends a held command until its release, for a remote entity and a media player.
 
 ## Changing entities at runtime
 

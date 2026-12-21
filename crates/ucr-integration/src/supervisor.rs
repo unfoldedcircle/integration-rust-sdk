@@ -68,11 +68,13 @@
 //! # When it tries again
 //!
 //! The first attempt is made at once, as is the one after a connection that was up for a
-//! while. Each further attempt waits: half a second, then twice as long as before, up to 30
-//! seconds ([`Supervisor::backoff`]). The delay counts from the start of the attempt that
-//! failed, so a connect that took long is not followed by the full delay as well; from the
-//! end of a connection that was up. Between the end of an attempt and the start of the next
-//! one there are always at least 50 milliseconds.
+//! while. Each further attempt waits: half a second, then twice as long as before (the growth
+//! factor), up to 30 seconds, each delay shortened at random by up to a fifth (the jitter).
+//! [`Supervisor::backoff`] sets the two delays, [`Supervisor::policy`] the whole
+//! [`RetryPolicy`]. The delay counts from the start of the attempt that failed, so a connect
+//! that took long is not followed by the full delay as well; from the end of a connection that
+//! was up. Between the end of an attempt and the start of the next one there are always at
+//! least 50 milliseconds.
 //!
 //! When a Remote starts to use the device (it wakes up, or asks to connect, for example), or
 //! with [`SupervisorHandle::retry`], the next attempt is made at once and the delays start
@@ -83,8 +85,8 @@
 //! After [`ConnectError::Unauthorized`] the supervisor does not try again by itself, only at
 //! such a wake or `retry`.
 //!
-//! A driver that runs its own connection state machine can read these numbers and the
-//! formula in [`RetryPolicy`].
+//! A driver that runs its own connection state machine reads these numbers and the formula
+//! in [`RetryPolicy`], and sets its own policy there.
 
 use std::collections::hash_map::RandomState;
 use std::future::Future;
@@ -113,6 +115,8 @@ const STABLE_AFTER: Duration = Duration::from_secs(30);
 const RELEASE_GRACE: Duration = Duration::from_secs(5);
 /// The largest part by which a delay is shortened at random.
 const JITTER: f64 = 0.2;
+/// How much each delay grows after a further failed attempt.
+const FACTOR: f64 = 2.0;
 
 /// Why a connection to a device is over, or was not made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -128,7 +132,7 @@ pub enum ConnectError {
     Unauthorized(String),
 }
 
-/// When a connection is tried again: the policy of the [`Supervisor`], to read.
+/// When a connection is tried again: the policy of the [`Supervisor`], to read and to set.
 ///
 /// For a driver that runs its own connection state machine on the lifecycle of a device
 /// ([`wanted`](crate::DeviceHandle::wanted), [`woken`](Link::woken),
@@ -147,6 +151,27 @@ pub enum ConnectError {
 /// // A connection that was up for 30 seconds is made again at once when it ends.
 /// assert!(policy.is_stable(Duration::from_secs(30)));
 /// ```
+///
+/// A driver can set its own initial and maximum delay, growth factor, jitter and stable uptime,
+/// each with a `with_` method. Start from [`RetryPolicy::default`] and set only what the driver
+/// means to change: the other parameters keep the library's default and follow it when it
+/// changes. A value out of range is taken to the nearest allowed value, never an error. The
+/// least gap of 50 milliseconds cannot be set: no policy retries in a tight loop.
+///
+/// ```
+/// use std::time::Duration;
+/// use ucr_integration::supervisor::RetryPolicy;
+///
+/// // Shorter delays for a state machine of the driver: 0.5 s, twice as long each time, up to 5 s.
+/// let policy = RetryPolicy::default()
+///     .with_backoff(Duration::from_millis(500), Duration::from_secs(5))
+///     .with_factor(2.0);
+/// assert_eq!(policy.delay(4, 0.0), Duration::from_secs(4));
+/// assert_eq!(policy.delay(5, 0.0), Duration::from_secs(5));
+/// // The jitter and the stable uptime are the library's.
+/// assert_eq!(policy.jitter(), RetryPolicy::default().jitter());
+/// assert_eq!(policy.stable_after(), RetryPolicy::default().stable_after());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RetryPolicy {
     initial: Duration,
@@ -154,6 +179,7 @@ pub struct RetryPolicy {
     min_gap: Duration,
     stable_after: Duration,
     jitter: f64,
+    factor: f64,
 }
 
 impl Default for RetryPolicy {
@@ -164,6 +190,7 @@ impl Default for RetryPolicy {
             min_gap: MIN_GAP,
             stable_after: STABLE_AFTER,
             jitter: JITTER,
+            factor: FACTOR,
         }
     }
 }
@@ -196,21 +223,74 @@ impl RetryPolicy {
         self.jitter
     }
 
+    /// How much each delay grows after a further failed attempt: 2.0, twice as long.
+    pub fn factor(&self) -> f64 {
+        self.factor
+    }
+
+    /// The policy with this delay before the second attempt and this longest delay between
+    /// attempts. An initial delay below 50 milliseconds is taken as 50 milliseconds, a maximum
+    /// below the initial delay as the initial delay.
+    #[must_use]
+    pub fn with_backoff(mut self, initial: Duration, max: Duration) -> Self {
+        self.initial = initial.max(self.min_gap);
+        self.max = max.max(self.initial);
+        self
+    }
+
+    /// The policy with this growth factor: how much each delay grows after a further failed
+    /// attempt. A factor below 1.0 is taken as 1.0, which keeps the initial delay for every
+    /// attempt; infinity goes from the initial delay straight to the maximum. `NaN` leaves the
+    /// factor as it was.
+    #[must_use]
+    pub fn with_factor(mut self, factor: f64) -> Self {
+        if !factor.is_nan() {
+            self.factor = factor.max(1.0);
+        }
+        self
+    }
+
+    /// The policy with this jitter: the largest part by which a delay is shortened at random.
+    /// Values outside `0.0..=1.0` are taken as the nearest end; `NaN` leaves the jitter as it
+    /// was. A delay is never shorter than the [least gap](Self::min_gap).
+    #[must_use]
+    pub fn with_jitter(mut self, jitter: f64) -> Self {
+        if !jitter.is_nan() {
+            self.jitter = jitter.clamp(0.0, 1.0);
+        }
+        self
+    }
+
+    /// The policy with this stable uptime: how long a connection has to be up to count as
+    /// stable. Any value, zero included.
+    #[must_use]
+    pub fn with_stable_after(mut self, uptime: Duration) -> Self {
+        self.stable_after = uptime;
+        self
+    }
+
     /// The delay before the next attempt, after `failed` attempts in a row that did not lead
-    /// to a stable connection: the initial delay, doubled per further attempt, at most the
-    /// maximum, shortened by `sample` times the jitter. `sample` is a random number in
-    /// `0.0..1.0`, given by the caller so that the result can be tested; values outside are
-    /// taken as the nearest end, and `NaN` as `0.0`, no shortening. The supervisor counts the delay from the start of an attempt
-    /// that never connected, and from the end of a connection that was up.
+    /// to a stable connection: the initial delay, times the growth factor per further attempt,
+    /// at most the maximum, shortened by `sample` times the jitter, and at least the
+    /// [least gap](Self::min_gap). A delay too long for a `Duration` is the maximum. `sample`
+    /// is a random number in `0.0..1.0`, given by the caller so that the result can be tested;
+    /// values outside are taken as the nearest end, and `NaN` as `0.0`, no shortening. The
+    /// supervisor counts the delay from the start of an attempt that never connected, and from
+    /// the end of a connection that was up.
     pub fn delay(&self, failed: u32, sample: f64) -> Duration {
-        let doubled = 2_f64.powi(failed.saturating_sub(1).min(32).cast_signed());
-        let delay = (self.initial.as_secs_f64() * doubled).min(self.max.as_secs_f64());
+        let exponent = i32::try_from(failed.saturating_sub(1)).unwrap_or(i32::MAX);
+        // The factor is at least 1.0 and the initial delay at least the least gap: never NaN.
+        // A product that overflows is infinite and becomes the maximum.
+        let grown = self.initial.as_secs_f64() * self.factor.powi(exponent);
+        let delay = grown.min(self.max.as_secs_f64());
         let sample = if sample.is_nan() {
             0.0
         } else {
             sample.clamp(0.0, 1.0)
         };
-        Duration::from_secs_f64(delay * (1.0 - sample * self.jitter))
+        Duration::try_from_secs_f64(delay * (1.0 - sample * self.jitter))
+            .unwrap_or(self.max)
+            .max(self.min_gap)
     }
 
     /// The [`delay`](Self::delay) with a random `sample`, as the supervisor waits.
@@ -242,21 +322,33 @@ impl Supervisor {
         }
     }
 
+    /// The retry policy: the delays, the growth factor, the jitter and the stable uptime. The
+    /// default is [`RetryPolicy::default`]. It replaces the whole policy, also a
+    /// [`backoff`](Self::backoff) or [`stable_after`](Self::stable_after) set before; those
+    /// set after it change only their own parameters of this policy.
+    pub fn policy(mut self, policy: RetryPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
     /// The delay before the second attempt, and the longest delay between attempts. The
     /// default is half a second and 30 seconds. A delay counts from the start of the attempt
-    /// that failed. Delays below 50 milliseconds are taken as 50 milliseconds.
+    /// that failed. Delays below 50 milliseconds are taken as 50 milliseconds. It changes only
+    /// these two delays of the policy set so far, as [`RetryPolicy::with_backoff`]; a
+    /// [`policy`](Self::policy) set after it replaces them.
     pub fn backoff(mut self, initial: Duration, max: Duration) -> Self {
-        self.policy.initial = initial.max(self.policy.min_gap);
-        self.policy.max = max.max(self.policy.initial);
+        self.policy = self.policy.with_backoff(initial, max);
         self
     }
 
     /// How long a connection has to be up for the delays to start over when it ends. The
     /// default is 30 seconds. It keeps a device that drops each connection after a moment
     /// from being tried without a pause. After a stable connection, the next attempt still
-    /// waits at least 50 milliseconds.
+    /// waits at least 50 milliseconds. It changes only the stable uptime of the policy set so
+    /// far, as [`RetryPolicy::with_stable_after`]; a [`policy`](Self::policy) set after it
+    /// replaces it.
     pub fn stable_after(mut self, uptime: Duration) -> Self {
-        self.policy.stable_after = uptime;
+        self.policy = self.policy.with_stable_after(uptime);
         self
     }
 
@@ -401,9 +493,11 @@ impl Supervisor {
             if self.device.set_connection(settled).await.is_err() {
                 break;
             }
+            // A delay too long for the timer has no deadline: only a wake or a retry ends it.
+            let deadline = delay.and_then(|delay| since.checked_add(delay));
             let wait = async {
-                match delay {
-                    Some(delay) => tokio::time::sleep_until(since + delay).await,
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending().await,
                 }
             };
@@ -536,6 +630,7 @@ mod tests {
         assert_eq!(policy.min_gap(), Duration::from_millis(50));
         assert_eq!(policy.stable_after(), Duration::from_secs(30));
         assert!((policy.jitter() - 0.2).abs() < f64::EPSILON);
+        assert!((policy.factor() - 2.0).abs() < f64::EPSILON);
         assert!(!policy.is_stable(Duration::from_millis(29_999)));
         assert!(policy.is_stable(Duration::from_secs(30)));
     }
@@ -595,5 +690,244 @@ mod tests {
         let values: Vec<_> = (0..16).map(|_| jitter()).collect();
         assert!(values.iter().all(|value| (0.0..1.0).contains(value)));
         assert!(values.iter().any(|value| *value != values[0]));
+    }
+
+    fn millis(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    /// The delays after one failed attempt and more, with the sample 0, in microseconds.
+    fn delays(policy: &RetryPolicy, count: u32) -> Vec<u128> {
+        (1..=count)
+            .map(|failed| policy.delay(failed, 0.0).as_micros())
+            .collect()
+    }
+
+    #[test]
+    fn each_override_keeps_the_parameters_it_does_not_set() {
+        let default = RetryPolicy::default();
+
+        let policy = default.with_backoff(millis(200), Duration::from_secs(5));
+        assert_eq!(policy.initial(), millis(200));
+        assert_eq!(policy.max(), Duration::from_secs(5));
+        let expected = RetryPolicy {
+            initial: millis(200),
+            max: Duration::from_secs(5),
+            ..default
+        };
+        assert_eq!(policy, expected);
+
+        let policy = default.with_factor(3.0);
+        assert_eq!(
+            policy,
+            RetryPolicy {
+                factor: 3.0,
+                ..default
+            }
+        );
+
+        let policy = default.with_jitter(0.5);
+        assert_eq!(
+            policy,
+            RetryPolicy {
+                jitter: 0.5,
+                ..default
+            }
+        );
+
+        let policy = default.with_stable_after(Duration::from_secs(5));
+        let expected = RetryPolicy {
+            stable_after: Duration::from_secs(5),
+            ..default
+        };
+        assert_eq!(policy, expected);
+
+        // Zero is a stable uptime too.
+        let policy = default.with_stable_after(Duration::ZERO);
+        assert!(policy.is_stable(Duration::ZERO));
+
+        // All of them together, and the least gap stays.
+        let policy = default
+            .with_backoff(millis(100), millis(900))
+            .with_factor(1.5)
+            .with_jitter(0.1)
+            .with_stable_after(Duration::from_secs(10));
+        assert_eq!(policy.initial(), millis(100));
+        assert_eq!(policy.max(), millis(900));
+        assert!((policy.factor() - 1.5).abs() < f64::EPSILON);
+        assert!((policy.jitter() - 0.1).abs() < f64::EPSILON);
+        assert_eq!(policy.stable_after(), Duration::from_secs(10));
+        assert_eq!(policy.min_gap(), millis(50));
+    }
+
+    #[test]
+    fn the_default_keeps_the_numbers_of_the_library_after_an_override() {
+        let _policy = RetryPolicy::default()
+            .with_backoff(millis(100), millis(200))
+            .with_factor(4.0)
+            .with_jitter(1.0)
+            .with_stable_after(Duration::ZERO);
+        let default = RetryPolicy::default();
+        assert_eq!(default.initial(), millis(500));
+        assert_eq!(default.max(), Duration::from_secs(30));
+        assert!((default.factor() - 2.0).abs() < f64::EPSILON);
+        assert!((default.jitter() - 0.2).abs() < f64::EPSILON);
+        assert_eq!(default.stable_after(), Duration::from_secs(30));
+        assert_eq!(default.min_gap(), millis(50));
+    }
+
+    #[test]
+    fn delays_out_of_range_are_taken_to_the_nearest_allowed_value() {
+        let default = RetryPolicy::default();
+        // An initial delay below the least gap is the least gap.
+        let policy = default.with_backoff(millis(10), Duration::from_secs(1));
+        assert_eq!(policy.initial(), millis(50));
+        let policy = default.with_backoff(Duration::ZERO, Duration::ZERO);
+        assert_eq!((policy.initial(), policy.max()), (millis(50), millis(50)));
+        // A maximum below the initial delay is the initial delay: every delay is the same.
+        let policy = default.with_backoff(Duration::from_secs(2), Duration::from_secs(1));
+        assert_eq!(policy.max(), Duration::from_secs(2));
+        assert_eq!(delays(&policy, 4), [2_000_000; 4]);
+    }
+
+    #[test]
+    fn a_factor_below_one_is_one() {
+        for factor in [0.5, 0.0, -1.0, f64::NEG_INFINITY] {
+            let policy = RetryPolicy::default().with_factor(factor);
+            assert!((policy.factor() - 1.0).abs() < f64::EPSILON, "{factor}");
+            assert_eq!(delays(&policy, 3), [500_000; 3], "{factor}");
+        }
+    }
+
+    #[test]
+    fn a_jitter_out_of_range_is_the_nearest_end() {
+        for (jitter, expected) in [
+            (-0.5, 0.0),
+            (f64::NEG_INFINITY, 0.0),
+            (1.5, 1.0),
+            (f64::INFINITY, 1.0),
+        ] {
+            let policy = RetryPolicy::default().with_jitter(jitter);
+            assert!(
+                (policy.jitter() - expected).abs() < f64::EPSILON,
+                "{jitter}"
+            );
+        }
+    }
+
+    #[test]
+    fn nan_leaves_the_factor_and_the_jitter_as_they_were() {
+        let default = RetryPolicy::default();
+        for nan in [f64::NAN, -f64::NAN] {
+            assert_eq!(default.with_factor(nan), default);
+            assert_eq!(default.with_jitter(nan), default);
+            // Also after an earlier override.
+            let policy = default.with_factor(3.0).with_factor(nan);
+            assert!((policy.factor() - 3.0).abs() < f64::EPSILON);
+            let policy = default.with_jitter(0.5).with_jitter(nan);
+            assert!((policy.jitter() - 0.5).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn the_delay_grows_by_the_factor() {
+        let policy = RetryPolicy::default().with_factor(1.0);
+        assert_eq!(delays(&policy, 5), [500_000; 5]);
+        assert_eq!(policy.delay(u32::MAX, 0.0), millis(500));
+
+        let policy = RetryPolicy::default().with_factor(1.5);
+        assert_eq!(delays(&policy, 4), [500_000, 750_000, 1_125_000, 1_687_500]);
+
+        let policy = RetryPolicy::default().with_factor(3.0);
+        assert_eq!(
+            delays(&policy, 6),
+            [
+                500_000, 1_500_000, 4_500_000, 13_500_000, 30_000_000, 30_000_000
+            ]
+        );
+    }
+
+    #[test]
+    fn a_factor_close_to_one_reaches_the_maximum() {
+        // Without a cap on the number of attempts: 1.0001 needs about 41 000 to grow 60 times.
+        let policy = RetryPolicy::default().with_factor(1.0001);
+        assert!(policy.delay(33, 0.0) < millis(502));
+        assert_eq!(policy.delay(50_000, 0.0), policy.max());
+        assert_eq!(policy.delay(u32::MAX, 0.0), policy.max());
+    }
+
+    #[test]
+    fn an_infinite_factor_goes_from_the_initial_delay_to_the_maximum() {
+        let policy = RetryPolicy::default().with_factor(f64::INFINITY);
+        assert!(policy.factor().is_infinite());
+        assert_eq!(delays(&policy, 3), [500_000, 30_000_000, 30_000_000]);
+        assert_eq!(policy.delay(u32::MAX, 0.0), policy.max());
+    }
+
+    #[test]
+    fn without_jitter_the_sample_changes_nothing() {
+        let policy = RetryPolicy::default().with_jitter(0.0);
+        for sample in [0.0, 0.5, 0.999_999, 1.0] {
+            assert_eq!(policy.delay(1, sample), millis(500), "{sample}");
+            assert_eq!(policy.delay(3, sample), millis(2000), "{sample}");
+        }
+    }
+
+    #[test]
+    fn a_delay_is_never_shorter_than_the_least_gap() {
+        let policy = RetryPolicy::default().with_jitter(1.0);
+        assert_eq!(policy.delay(1, 0.999_999), millis(50));
+        assert_eq!(policy.delay(1, 1.0), millis(50));
+        assert_eq!(policy.delay(1, 0.5), millis(250));
+        let policy = policy.with_backoff(millis(50), millis(50));
+        for _ in 0..100 {
+            assert_eq!(policy.random_delay(1), millis(50));
+        }
+    }
+
+    #[test]
+    fn a_delay_too_long_for_a_duration_is_the_maximum() {
+        let policy = RetryPolicy::default().with_backoff(Duration::MAX, Duration::MAX);
+        assert_eq!(policy.delay(1, 0.0), Duration::MAX);
+        assert_eq!(policy.delay(u32::MAX, 0.0), Duration::MAX);
+        assert!(policy.random_delay(u32::MAX) > Duration::from_secs(u64::MAX / 2));
+        let policy = policy.with_factor(f64::INFINITY);
+        assert_eq!(policy.delay(u32::MAX, 0.0), Duration::MAX);
+    }
+
+    #[tokio::test]
+    async fn a_backoff_after_a_policy_keeps_the_rest_of_the_policy() {
+        let metadata = crate::DriverMetadata::new("example", "Example", "1.0.0").unwrap();
+        let integration = crate::Integration::builder(metadata)
+            .listen(([127, 0, 0, 1], 0))
+            .mdns(false)
+            .bind()
+            .await
+            .unwrap();
+        let handle = integration.handle();
+        let run = tokio::spawn(integration.run_until(std::future::pending()));
+        let tv = handle.add_device("tv").await.unwrap();
+
+        let policy = RetryPolicy::default()
+            .with_factor(3.0)
+            .with_jitter(0.5)
+            .with_stable_after(Duration::from_secs(5));
+        let supervisor = Supervisor::new(&tv)
+            .policy(policy)
+            .backoff(millis(100), Duration::from_secs(2));
+        let expected = policy.with_backoff(millis(100), Duration::from_secs(2));
+        assert_eq!(supervisor.policy, expected);
+        assert!((supervisor.policy.factor() - 3.0).abs() < f64::EPSILON);
+
+        // The whole policy replaces what was set before it.
+        let supervisor = Supervisor::new(&tv)
+            .backoff(millis(100), Duration::from_secs(2))
+            .stable_after(Duration::ZERO)
+            .policy(policy);
+        assert_eq!(supervisor.policy, policy);
+
+        // Without a setting, the default.
+        assert_eq!(Supervisor::new(&tv).policy, RetryPolicy::default());
+        run.abort();
     }
 }

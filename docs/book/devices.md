@@ -170,7 +170,10 @@ once the driver reports another state than `Connecting`, or when the wait has ru
 later commands of the device wait behind it, in order.
 
 `IntegrationBuilder::connect_wait` sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
-timeout; zero turns it off. It counts toward `command_timeout`. A device that is `Unreachable` or `Disconnected`
+timeout; zero turns it off. `DeviceHandle::set_connect_wait` sets it for one device, for one that takes longer to
+connect after a wake or one that shouldn't wait at all; `None` returns to the builder's value. A change applies to the
+commands that arrive after it. A wait over 1.5 seconds still carries out the command once the device connects, while
+the Remote may already show a timeout. The wait counts toward `command_timeout`. A device that is `Unreachable` or `Disconnected`
 without a wake, and a device whose driver never reports a connection, don't hold commands. A driver that reports
 `Connecting` must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
 time.
@@ -250,16 +253,21 @@ The device state of the driver is not touched.
 
 ### When it tries again
 
-The first attempt is made at once. Each further attempt waits: half a second, then twice as long as before, up to 30
-seconds. Each delay is shortened at random by up to a fifth. The delay counts from the start of the attempt that
-failed, so a connect that took long is not followed by the full delay as well. After a connection that was up, it
-counts from its end.
+The first attempt is made at once. Each further attempt waits: half a second, then the delay before times the growth
+factor, twice as long by default, up to 30 seconds. Each delay is shortened at random by up to the jitter, a fifth by
+default. The delay counts from the start of the attempt that failed, so a connect that took long is not followed by the
+full delay as well. After a connection that was up, it counts from its end.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `policy(policy)` | `RetryPolicy::default()` | the whole retry policy: the delays, the growth factor, the jitter and the stable uptime, see below |
 | `backoff(initial, max)` | 500 ms, 30 s | the delay before the second attempt, and the longest delay. Below 50 ms counts as 50 ms |
 | `stable_after(uptime)` | 30 s | how long a connection has to be up for the delays to start over when it ends |
 | `release_grace(grace)` | 5 s | how long the function has to return after `released()` |
+
+`backoff` and `stable_after` change only their own parameters of the policy set so far; a `policy` set after them
+replaces the whole policy. For a growth factor of three, for example:
+`Supervisor::new(&tv).policy(RetryPolicy::default().with_factor(3.0)).backoff(initial, max)`.
 
 A connection that was up for `stable_after` is made again at once when it ends. One that ends sooner counts as a failed
 attempt: a device that drops each connection after a moment is not tried without a pause. Between the end of an
@@ -281,7 +289,8 @@ attempt. This needs unwinding: with `panic = "abort"` in the driver's profile, t
 
 A driver that runs its own connection state machine on `wanted`, `Link::woken` and `set_connection`, for several
 connections of one device for example, can retry as the supervisor does with `supervisor::RetryPolicy`. Its `default()`
-is the policy of `Supervisor::new`, to read: `initial()`, `max()`, `min_gap()`, `stable_after()` and `jitter()`.
+is the policy of `Supervisor::new`, to read: `initial()`, `max()`, `factor()`, `min_gap()`, `stable_after()` and
+`jitter()`.
 `delay(failed, sample)` is the delay after `failed` attempts in a row, with `sample` a random number in `0.0..1.0` that
 picks the jitter (values outside are taken as the nearest end, `NaN` as `0.0`); `random_delay(failed)` picks the sample
 at random, as the supervisor does. `is_stable(uptime)` tells whether a connection counts as stable. No I/O: the driver
@@ -294,6 +303,30 @@ let policy = RetryPolicy::default();
 failed = if policy.is_stable(uptime) { 0 } else { failed + 1 };
 let wait = if failed == 0 { policy.min_gap() } else { policy.random_delay(failed) };
 ```
+
+The driver can set its own parameters, each one optional. A parameter it does not set keeps the library's default,
+and follows it when the library changes it:
+
+| Override | Default | Allowed; beyond it |
+| --- | --- | --- |
+| `with_backoff(initial, max)` | 500 ms, 30 s | initial from 50 ms, below counts as 50 ms; a max below the initial delay counts as the initial delay |
+| `with_factor(factor)` | 2.0 | from 1.0, below counts as 1.0 (every delay the initial one); `NaN` keeps the factor |
+| `with_jitter(jitter)` | 0.2 | `0.0..=1.0`, outside counts as the nearest end; `NaN` keeps the jitter |
+| `with_stable_after(uptime)` | 30 s | any, zero included |
+
+```rust
+use std::time::Duration;
+use ucr_integration::supervisor::RetryPolicy;
+
+// 0.5 s, then twice as long, up to 5 s; the jitter and the stable uptime are the library's.
+let policy = RetryPolicy::default()
+    .with_backoff(Duration::from_millis(500), Duration::from_secs(5))
+    .with_factor(2.0);
+```
+
+A value out of range is never an error. The 50 ms gap cannot be set: `delay` never returns less, also with a jitter
+of 1.0. A delay too long for a `Duration` is the maximum. The same policy can go to a supervisor with
+`Supervisor::policy`.
 
 ### The connection and the commands
 
@@ -404,6 +437,12 @@ such as the address or the credentials.
 `next()` returns removed devices first, then changed and added ones in the order of the list. A reader that is late
 gets fewer changes, never wrong ones: a device that was added and removed meanwhile doesn't appear.
 
+**The end of a setup waits for the reader.** A follower has applied the list once it calls `next()` again and there is
+no change. The standard setup flow ends a setup that changed the list only then, so a Remote that asks for the entities
+when the setup ends finds those of a new device. So handle a change in the loop, as above, before asking for the next
+one; work that can come later, such as connecting, may run on another task. A follower that is not read delays the end
+of each setup by 5 seconds: drop it. `DeviceStore::settled()` is the same wait, for a setup of the driver's own.
+
 ### Reading and changing the list
 
 | Method of `DeviceStore` | What it does |
@@ -413,6 +452,7 @@ gets fewer changes, never wrong ones: a device that was added and removed meanwh
 | `update(id, change)` | changes the stored device in place, such as an address the driver learned |
 | `add_or_update(device)`, `remove(id)`, `clear()`, `replace(devices)` | change the list |
 | `changes()` | follows the list |
+| `settled()` | waits until each follower has applied the list |
 
 In the standard flow the setup changes the list. The driver uses `update` for what it learns itself: it changes the
 device as it is stored at that moment, so new credentials that a setup stored meanwhile are not overwritten with an

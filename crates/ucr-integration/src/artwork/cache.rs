@@ -29,6 +29,11 @@ pub(crate) struct Cache {
     writing: tokio::sync::Mutex<()>,
     /// The directory was read.
     ready: OnceCell<()>,
+    /// Whether images are removed to make room. Without, an image that does not fit is not
+    /// kept.
+    evicts: bool,
+    /// The limit if the images are kept in memory.
+    memory_limit: u64,
     /// Writes that fail as on a full disk, for tests.
     #[cfg(test)]
     pub(crate) failing_writes: Mutex<usize>,
@@ -67,17 +72,29 @@ impl Cache {
     /// the images are kept in memory. Nothing is read or written yet.
     pub(crate) fn new(dir: Option<PathBuf>, limit: u64) -> Self {
         let dir = dir.filter(|_| limit > 0);
+        Self::with(dir, limit, true, MEMORY_LIMIT)
+    }
+
+    /// A cache in `dir` that never removes an image to make room, with at most `limit` bytes,
+    /// also when it keeps them in memory. Nothing is read or written yet.
+    pub(crate) fn lasting(dir: Option<PathBuf>, limit: u64) -> Self {
+        Self::with(dir, limit, false, limit)
+    }
+
+    fn with(dir: Option<PathBuf>, limit: u64, evicts: bool, memory_limit: u64) -> Self {
         let memory = dir.is_none();
         Self {
             dir,
             index: Mutex::new(Index {
                 entries: HashMap::new(),
                 total: 0,
-                limit: if memory { MEMORY_LIMIT } else { limit },
+                limit: if memory { memory_limit } else { limit },
                 memory,
             }),
             writing: tokio::sync::Mutex::default(),
             ready: OnceCell::new(),
+            evicts,
+            memory_limit,
             #[cfg(test)]
             failing_writes: Mutex::default(),
         }
@@ -96,7 +113,13 @@ impl Cache {
                 let Some(dir) = self.dir.clone() else {
                     return;
                 };
-                let scanned = tokio::task::spawn_blocking(move || scan(&dir)).await;
+                // A lasting cache that kept nothing yet makes its directory at the first write.
+                let lasting = !self.evicts;
+                let scanned = tokio::task::spawn_blocking(move || match lasting && !dir.exists() {
+                    true => Ok(HashMap::new()),
+                    false => scan(&dir),
+                })
+                .await;
                 match scanned {
                     Ok(Ok(entries)) => {
                         {
@@ -112,14 +135,15 @@ impl Cache {
                             Ok(Err(error)) => error.to_string(),
                             _ => "the directory cannot be read".to_owned(),
                         };
+                        let mib = self.memory_limit / (1024 * 1024);
                         warn!(
                             dir = %self.dir.as_deref().unwrap_or(Path::new("")).display(),
                             error,
-                            "the artwork cache cannot use its directory: at most 8 MiB of artwork are kept in memory"
+                            "the artwork cache cannot use its directory: at most {mib} MiB of artwork are kept in memory"
                         );
                         let mut index = self.index();
                         index.memory = true;
-                        index.limit = MEMORY_LIMIT;
+                        index.limit = self.memory_limit;
                     }
                 }
             })
@@ -184,7 +208,9 @@ impl Cache {
         let _writing = self.writing.lock().await;
         let len = image.bytes().len() as u64;
         if !self.make_room(stem, Need::Limit(len), protected).await {
-            warn!("there is no room for artwork in the cache: it is not kept");
+            if self.evicts {
+                warn!("there is no room for artwork in the cache: it is not kept");
+            }
             return false;
         }
         let error = match self.write(stem, image).await {
@@ -242,6 +268,9 @@ impl Cache {
                 };
                 if missing == 0 {
                     return true;
+                }
+                if !self.evicts {
+                    return false;
                 }
                 let mut candidates: Vec<(&String, &Entry)> = index
                     .entries
@@ -329,7 +358,11 @@ impl Cache {
             let n = TEMPORARY.fetch_add(1, Ordering::Relaxed);
             let temporary = path.with_file_name(format!(".{stem}.{n}.tmp"));
             let bytes = image.bytes().clone();
+            let create = (!self.evicts).then(|| self.dir.clone()).flatten();
             tokio::task::spawn_blocking(move || {
+                if let Some(dir) = create {
+                    fs::create_dir_all(dir)?;
+                }
                 let written =
                     fs::write(&temporary, &bytes).and_then(|()| fs::rename(&temporary, &path));
                 if written.is_err() {

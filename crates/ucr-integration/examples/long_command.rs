@@ -7,6 +7,9 @@
 //! until its `Release`, and a `stop_send` with nothing held as a `Stop`, which ends the
 //! repetitions of a `Send`.
 //!
+//! The media player has press-and-hold too: a held cursor or volume key is sent until its
+//! release, a tap once.
+//!
 //! Run it with `cargo run --example long_command` and register it in the Remote as an external
 //! integration with the URL `ws://<address of this computer>:9097`.
 
@@ -15,7 +18,10 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use tracing::info;
-use ucr_integration::entity::{CommandError, EntityHandle, Remote, RemoteCommand, RemoteState};
+use ucr_integration::entity::{
+    CommandError, EntityHandle, MediaPlayer, MediaPlayerCommand, MediaPlayerFeature,
+    MediaPlayerState, Remote, RemoteCommand, RemoteState,
+};
 use ucr_integration::setup::{Field, Form};
 use ucr_integration::{DeviceState, DriverMetadata, Error, Integration};
 
@@ -107,6 +113,46 @@ async fn main() -> Result<(), Error> {
                             }
                         }
                     });
+                    Ok(())
+                }
+            },
+        )
+        .await?;
+
+    // The key the media player sends while it is held, if any.
+    let held: Arc<Mutex<Option<CancellationToken>>> = Arc::default();
+    handle
+        .add_entity(
+            MediaPlayer::entity("media_player.tv", "TV player")
+                .with_features([MediaPlayerFeature::DPad, MediaPlayerFeature::VolumeUpDown])
+                .with_press_and_hold()
+                .with_attributes(MediaPlayerState::On),
+            move |_tv: EntityHandle<MediaPlayer>, command: MediaPlayerCommand| {
+                let held = held.clone();
+                async move {
+                    match command {
+                        // Sent until the release: start the task and return.
+                        MediaPlayerCommand::Hold { command, .. } => {
+                            let stop = CancellationToken::new();
+                            *held.lock().unwrap() = Some(stop.clone());
+                            tokio::spawn(async move {
+                                while !stop.is_cancelled() {
+                                    send(&command.name()).await;
+                                    tokio::select! {
+                                        () = stop.cancelled() => return,
+                                        () = tokio::time::sleep(DEFAULT_DELAY) => {}
+                                    }
+                                }
+                            });
+                        }
+                        MediaPlayerCommand::Release { .. } => {
+                            if let Some(stop) = held.lock().unwrap().take() {
+                                stop.cancel();
+                            }
+                        }
+                        // A tap: once.
+                        command => send(&command.name()).await,
+                    }
                     Ok(())
                 }
             },

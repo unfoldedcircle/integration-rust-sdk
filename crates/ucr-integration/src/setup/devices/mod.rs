@@ -296,8 +296,22 @@ pub trait DeviceSetup: Send + Sync + 'static {
     /// and before `log_level`. One made with [`MenuAction::advanced`] is offered only in the
     /// advanced setup. An id of the library (`add`, `configure`, `remove`, `reset`, `backup`,
     /// `restore`, `log_level`) is left out, with an error in the log.
+    ///
+    /// It is read each time the menu is shown, so the list may depend on the configured
+    /// devices.
     fn menu_actions(&self) -> Vec<MenuAction> {
         Vec::new()
+    }
+
+    /// Whether the own [action for a device](MenuAction::for_device) with the id `action`
+    /// applies to the configured device: "pair the apps" only for the models that have apps,
+    /// for example. The device page lists only the devices it applies to, and the menu leaves
+    /// the action out when it applies to none. Without I/O, like
+    /// [`attention`](Self::attention): it is called while the menu and the page are built. The
+    /// default is `true`.
+    fn action_applies(&self, action: &str, device: &Self::Device) -> bool {
+        let _ = (action, device);
+        true
     }
 
     /// A conversation: runs the own menu action with the id `action`, asking the user what it

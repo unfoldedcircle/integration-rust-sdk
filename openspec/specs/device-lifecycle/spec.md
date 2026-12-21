@@ -154,3 +154,58 @@ it.
 #### Scenario: The first Remote
 - **WHEN** the first Remote subscribes to an entity of a device
 - **THEN** one change makes the device wanted and fires the signal
+
+### Requirement: A command waits while its device connects
+When a command arrives for an entity of a device that has reported a connection state before, is
+not connected, and is connecting while a Remote uses it or was woken by this command, the library
+SHALL call the handler once the device reports a state other than connecting, or when the wait
+limit has run out, at most until the command's deadline. Later commands of the device SHALL keep
+their order behind the waiting one.
+
+#### Scenario: A command in standby for a device that connects
+- **WHEN** a Remote in standby sends a command for a device, and the driver connects it within the limit
+- **THEN** the handler is called after the device reported that it is connected
+
+#### Scenario: The device does not connect
+- **WHEN** a Remote in standby sends a command for a device that stays connecting
+- **THEN** the handler is called when the limit has run out
+
+#### Scenario: An unreachable device
+- **WHEN** a command arrives for a used device that reported that it is unreachable
+- **THEN** the handler is called at once
+
+#### Scenario: Two commands in standby
+- **WHEN** a Remote in standby sends two commands for a device that connects within the limit
+- **THEN** the handler gets them in the order they were sent
+
+### Requirement: The wait for a connection can be set
+The wait limit SHALL be 1.5 seconds by default and configurable by the driver; a limit of zero SHALL
+turn the wait off. When a request ends the standby of a Remote, the driver SHALL learn of the wake
+before the handler of the request is called.
+
+#### Scenario: No wait
+- **WHEN** the limit is zero and a Remote in standby sends a command for a device
+- **THEN** the handler is called at once
+
+### Requirement: The wait for a connection can be set per device
+The driver SHALL be able to set the wait limit of one device, overriding the limit of the driver
+for the commands of that device's entities; zero SHALL turn the wait off for the device, and
+clearing it SHALL return the device to the driver's limit. A change SHALL apply to commands that
+arrive after it; a command that waits SHALL keep its limit. Setting it for a removed device SHALL
+change nothing.
+
+#### Scenario: A device with a longer wait
+- **WHEN** a device has a longer wait than the driver's, a Remote in standby sends a command for it, and the device connects after the driver's limit but within its own
+- **THEN** the handler is called after the device reported that it is connected, and a command for another device still waits only for the driver's limit
+
+#### Scenario: A device without a wait
+- **WHEN** a device has a wait of zero and the driver's limit is not zero
+- **THEN** a command in standby for the device is handled at once
+
+#### Scenario: Back to the driver's limit
+- **WHEN** the wait of a device is cleared after it was set
+- **THEN** its commands wait for the driver's limit again
+
+#### Scenario: A change while a command waits
+- **WHEN** the wait of a device is changed while a command of the device waits
+- **THEN** that command keeps the limit it had when it arrived
