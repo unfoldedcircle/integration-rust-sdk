@@ -967,7 +967,7 @@ mod tests {
             let entity = Remote::entity("remote-1", "Remote").with_simple_commands([name]);
             assert_eq!(checked(&entity), Err(problem.to_owned()));
         }
-        // Over 20 characters, the length the API states, with a warning.
+        // Up to 60 characters.
         let entity = Remote::entity("remote-1", "Remote").with_simple_commands([
             "MODE_16/9",
             "ÄÖÜ",

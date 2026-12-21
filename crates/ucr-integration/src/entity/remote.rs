@@ -103,8 +103,7 @@ impl Entity<Remote> {
 
     /// Sets the names of the commands the device takes. The user can put them on buttons; the
     /// handler receives them in [`RemoteCommand::Send`]. A name has no whitespace and is not the
-    /// name of a command of the entity itself, like `on`. The Integration API states up to 20
-    /// characters; a longer name, up to 60, is taken with a warning.
+    /// name of a command of the entity itself, like `on`, and has up to 60 characters.
     #[must_use]
     pub fn with_simple_commands<S: Into<String>>(
         self,
