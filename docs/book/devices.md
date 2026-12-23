@@ -82,8 +82,9 @@ the battery of the device and of the Remote.
 | `wait_for(value)` | waits until the device is wanted, or not wanted; returns at once if it is so already |
 | `changed()` | waits until the value changes, and returns the new value |
 | `woken()` | waits until a Remote starts to use the device |
+| `released()` | waits until the device stops being wanted, also when it is wanted again by now |
 
-All three waits fail with `Error::Stopped` when the device was removed or the driver stopped. The example `device`
+All four waits fail with `Error::Stopped` when the device was removed or the driver stopped. The example `device`
 connects and disconnects with `wait_for`:
 
 ```rust
@@ -117,6 +118,14 @@ once if a wake happened since the last call, or since `wanted()` was called. A n
 before it.
 
 Keep the work on each wake short: it comes more often than only after standby.
+
+`released()` is the other half: it fires each time the device stops being wanted, and is not lost when the device is
+wanted again before the driver looked. That matters for a driver that runs on the Remote: it is suspended with the
+Remote. The system can suspend it before it has read `enter_standby`, and when it goes on, it finds `enter_standby` and
+`exit_standby` in its socket at once. For `changed()`, the device was wanted all the time. But the device has likely
+closed the connection meanwhile, and the driver's own timers did not count the time of the suspend. A driver that
+connects only while its device is wanted closes the connection at each `released()` and connects again. The supervisor
+does that.
 
 A clone of `Wanted` remembers on its own what it has seen. To wait for a change and a wake in one `select!`, wait on two
 clones. The value and the wakes change in one step, so a clone that sees the device wanted also sees the wake that came
@@ -167,7 +176,10 @@ connect, but the command would reach the handler before the connection is there.
 the connection of its device is being made: the driver has reported a connection of the device before, the device is
 not `Connected`, and it is `Connecting` while a Remote uses it, or the command woke it. The handler gets the command
 once the driver reports another state than `Connecting`, or when the wait has run out, and answers as always. The
-later commands of the device wait behind it, in order.
+later commands of the device wait behind it, in order. A device with a supervisor that was `Connected` when it stopped
+being wanted counts as not connected from then on, until the driver reports its connection again: the supervisor closes
+that connection and makes a new one, and the command waits for `Connected` or `Unreachable`, not for the `Disconnected`
+of the old connection.
 
 `IntegrationBuilder::connect_wait` sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
 timeout; zero turns it off. `DeviceHandle::set_connect_wait` sets it for one device, for one that takes longer to
@@ -235,12 +247,18 @@ The `Link` of one connection:
 | Method of `Link` | What it does |
 | --- | --- |
 | `connected()` | tells that the connection is up: the device is `Connected` from now on |
-| `released()` | waits until the connection is not needed anymore: no Remote uses the device, the device was removed, or the driver stops. Close the connection and return |
+| `released()` | waits until the connection is not needed anymore: no Remote uses the device, the device was removed, or the driver stops. Close the connection and return. Each standby of the last Remote that uses the device releases the connection, also when the Remote woke up before the function looked, as `Wanted::released` |
 | `woken()` | waits until a Remote starts to use the device, as `Wanted::woken`. The wake that led to this connection doesn't count |
 | `device()` | the `DeviceHandle` |
 
-The function has five seconds to return after `released()` (`Supervisor::release_grace`); then it is ended. A function
-that has not called `connected()` yet is ended at once: it has no connection to close.
+The function has five seconds to return after `released()` (`Supervisor::release_grace`); then it is ended. Once a
+Remote wants the device again, at most 250 milliseconds of it are left: a connection that doesn't close at once is
+likely dead, and the Remote waits for the next one. A function that has not called `connected()` yet is ended at once:
+it has no connection to close.
+
+A command that arrives after the release, as the button press that wakes the Remote, doesn't reach the released
+connection. It waits for the next one, within the connect wait (see "A command waits while its device connects" above). This holds only for a device with a
+supervisor: a driver without one may keep its connection over a standby.
 
 What the supervisor reports:
 
@@ -263,7 +281,7 @@ full delay as well. After a connection that was up, it counts from its end.
 | `policy(policy)` | `RetryPolicy::default()` | the whole retry policy: the delays, the growth factor, the jitter and the stable uptime, see below |
 | `backoff(initial, max)` | 500 ms, 30 s | the delay before the second attempt, and the longest delay. Below 50 ms counts as 50 ms |
 | `stable_after(uptime)` | 30 s | how long a connection has to be up for the delays to start over when it ends |
-| `release_grace(grace)` | 5 s | how long the function has to return after `released()` |
+| `release_grace(grace)` | 5 s | how long the function has to return after `released()`; 250 ms at most once a Remote wants the device again |
 
 `backoff` and `stable_after` change only their own parameters of the policy set so far; a `policy` set after them
 replaces the whole policy. For a growth factor of three, for example:

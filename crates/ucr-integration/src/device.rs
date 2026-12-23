@@ -233,6 +233,22 @@ impl DeviceHandle {
             .map_err(|_| Error::Stopped)
     }
 
+    /// Tells the library that a supervisor keeps the device connected: it closes the connection
+    /// whenever the device stops being wanted. A command that arrives after such a release
+    /// waits for the next connection instead of using the old one.
+    pub(crate) async fn supervise(&self) -> Result<(), Error> {
+        if self.removed() && !self.commands.is_closed() {
+            return Ok(());
+        }
+        self.commands
+            .send(Command::Input(Input::Supervise {
+                device: self.id.to_string(),
+                instance: self.instance,
+            }))
+            .await
+            .map_err(|_| Error::Stopped)
+    }
+
     /// Sets how long a command for an entity of this device waits for the device to connect,
     /// in place of [`IntegrationBuilder::connect_wait`](crate::IntegrationBuilder::connect_wait).
     /// `None` returns to the builder's value; zero turns the wait off for this device. A wait
@@ -315,6 +331,8 @@ pub(crate) struct Use {
     pub(crate) wanted: bool,
     /// How often a Remote started to use the device.
     pub(crate) wakes: u64,
+    /// How often the device stopped being wanted.
+    pub(crate) releases: u64,
 }
 
 /// Whether a Remote uses a device at the moment. Returned by [`DeviceHandle::wanted`].
@@ -353,7 +371,8 @@ impl Wanted {
     /// change since [`DeviceHandle::wanted`] was called.
     ///
     /// A value that changes and changes back before anyone looked is no change. To learn
-    /// that a Remote came back, wait for [`woken`](Self::woken).
+    /// that a Remote came back, wait for [`woken`](Self::woken); that the device was not
+    /// wanted for a moment, wait for [`released`](Self::released).
     ///
     /// # Errors
     ///
@@ -392,6 +411,28 @@ impl Wanted {
         let seen = self.seen.wakes;
         let woken = self.device.wait_for(|device| device.wakes != seen).await;
         self.seen.wakes = woken.map_err(|_| Error::Stopped)?.wakes;
+        Ok(())
+    }
+
+    /// Waits until the device stops being wanted: the last Remote that used it went to
+    /// standby, asked to disconnect, closed its connection or unsubscribed. Returns at once if
+    /// that happened since the last call, or since [`DeviceHandle::wanted`] was called, also
+    /// when the device is wanted again by now.
+    ///
+    /// A driver that runs on the Remote is suspended with it, and can find `enter_standby`
+    /// and `exit_standby` in its socket at once when it goes on. The value of the device is
+    /// then wanted before and after, and [`changed`](Self::changed) sees no change. This does
+    /// not miss it: the connection to the device is likely dead after the suspend, and the
+    /// moment to close it and connect again. The [`Supervisor`](crate::supervisor::Supervisor)
+    /// does this.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Stopped`] if the device was removed or the driver is not running anymore.
+    pub async fn released(&mut self) -> Result<(), Error> {
+        let seen = self.seen.releases;
+        let released = self.device.wait_for(|device| device.releases != seen).await;
+        self.seen.releases = released.map_err(|_| Error::Stopped)?.releases;
         Ok(())
     }
 }

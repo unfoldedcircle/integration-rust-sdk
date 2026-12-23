@@ -94,6 +94,8 @@ pub(crate) enum Input {
         instance: Instance,
         connection: DeviceConnection,
     },
+    /// A supervisor keeps the device connected.
+    Supervise { device: String, instance: Instance },
     /// The driver reported attributes of an entity.
     UpdateEntity {
         id: String,
@@ -460,6 +462,13 @@ struct DeviceRecord {
     entities: BTreeSet<String>,
     /// Whether a Remote uses one of the entities, as the driver was told last.
     wanted: bool,
+    /// Whether a supervisor keeps the device connected: it closes the connection when the
+    /// device is not wanted anymore.
+    supervised: bool,
+    /// Whether the device stopped being wanted while it was connected and supervised, and the
+    /// driver reported nothing since: the connection is being closed, also when the device is
+    /// wanted again by now. A command does not use it, but waits for the next one.
+    released: bool,
 }
 
 /// The attributes of an entity as Remotes see them: unavailable if its device is.
@@ -602,6 +611,8 @@ impl Core {
             hidden: false,
             entities: BTreeSet::new(),
             wanted: false,
+            supervised: false,
+            released: false,
         };
         self.devices.insert(id, device);
         Ok(())
@@ -794,6 +805,13 @@ impl Core {
             } => {
                 if self.has_device(&device, instance) {
                     self.set_connection(&device, connection, &mut effects);
+                }
+            }
+            Input::Supervise { device, instance } => {
+                if let Some(record) = self.devices.get_mut(&device)
+                    && record.instance == instance
+                {
+                    record.supervised = true;
                 }
             }
             Input::UpdateEntity {
@@ -1372,6 +1390,8 @@ impl Core {
             return;
         };
         device.reported = true;
+        // The driver acted on the release, or reports the connection anew.
+        device.released = false;
         effects.push(Effect::Connection {
             device: id.to_owned(),
             connection,
@@ -1417,8 +1437,9 @@ impl Core {
 
     /// The device of a command if its connection is being made, so that the command waits:
     /// the driver has reported a connection, it is not connected, and it is connecting while a
-    /// Remote uses it, or the request woke it. A request that ended a standby tells the driver
-    /// of the wake here, before the command is dispatched.
+    /// Remote uses it, or the request woke it. A connection that was released is no connection
+    /// any more: the supervisor makes a new one while a Remote uses the device. A request that
+    /// ended a standby tells the driver of the wake here, before the command is dispatched.
     fn connecting(
         &mut self,
         device: &str,
@@ -1434,10 +1455,10 @@ impl Core {
             });
         }
         let record = self.devices.get(device)?;
-        let connecting = record.wanted && record.connection == DeviceConnection::Connecting;
-        let waits = record.reported
-            && record.connection != DeviceConnection::Connected
-            && (connecting || woken);
+        let connected = record.connection == DeviceConnection::Connected && !record.released;
+        let connecting =
+            record.wanted && (record.connection == DeviceConnection::Connecting || record.released);
+        let waits = record.reported && !connected && (connecting || woken);
         waits.then(|| device.to_owned())
     }
 
@@ -1460,6 +1481,13 @@ impl Core {
                 wanted |= uses;
             }
             let changed = wanted != device.wanted;
+            if changed
+                && !wanted
+                && device.supervised
+                && device.connection == DeviceConnection::Connected
+            {
+                device.released = true;
+            }
             device.wanted = wanted;
             if changed || woken {
                 effects.push(Effect::Use {
@@ -4018,6 +4046,51 @@ mod tests {
             .find(|e| e.get("dispatch").is_some())
             .unwrap();
         assert_eq!(dispatch.get("connecting"), None, "{effects:?}");
+    }
+
+    #[test]
+    fn a_command_after_a_release_waits_for_the_next_connection() {
+        let mut core = core_with(&[1, 2]);
+        for (device, entity) in [("x", "x1"), ("y", "y1")] {
+            core.add_device(device.into(), T).unwrap();
+            add_to(&mut core, device, Switch::entity(entity, entity));
+        }
+        let ids = |ids: &[&str]| Some(json!({ "entity_ids": ids }));
+        // Only `x` is supervised: `y` keeps its connection in standby.
+        let device = "x".to_owned();
+        core.handle(Input::Supervise {
+            device,
+            instance: T,
+        });
+        core.handle(request(1, 1, "subscribe_events", ids(&["x1", "y1"])));
+        connection(&mut core, "x", Connected);
+        connection(&mut core, "y", Connected);
+        let on = |core: &mut Core, remote, entity: &str, req_id| {
+            let command = json!({ "entity_id": entity, "cmd_id": "on" });
+            let effects = core.handle(request(remote, req_id, "entity_command", Some(command)));
+            let effects = summary(&effects);
+            let dispatch = effects.iter().find(|e| e.get("dispatch").is_some());
+            dispatch.unwrap().get("connecting").cloned()
+        };
+
+        // The button that wakes the Remote: the released connection is not used.
+        core.handle(event(1, "enter_standby"));
+        assert_eq!(on(&mut core, 1, "x1", 2), Some(json!("x")));
+        assert_eq!(on(&mut core, 1, "y1", 3), None);
+        // Also when `exit_standby` came first, until the driver reports the connection.
+        core.handle(event(1, "enter_standby"));
+        core.handle(event(1, "exit_standby"));
+        assert_eq!(on(&mut core, 1, "x1", 4), Some(json!("x")));
+        connection(&mut core, "x", Disconnected);
+        connection(&mut core, "x", Connecting);
+        assert_eq!(on(&mut core, 1, "x1", 5), Some(json!("x")));
+        connection(&mut core, "x", Connected);
+        assert_eq!(on(&mut core, 1, "x1", 6), None);
+
+        // While a second Remote uses the device, a standby of the first releases nothing.
+        core.handle(request(2, 1, "subscribe_events", ids(&["x1"])));
+        core.handle(event(1, "enter_standby"));
+        assert_eq!(on(&mut core, 1, "x1", 7), None);
     }
 
     #[test]

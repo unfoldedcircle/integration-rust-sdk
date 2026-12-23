@@ -502,6 +502,49 @@ async fn a_device_is_woken_each_time_a_remote_starts_to_use_it() {
     assert!(matches!(wanted.woken().await, Err(Error::Stopped)));
 }
 
+#[tokio::test]
+async fn a_device_knows_each_time_it_stopped_being_wanted() {
+    let driver = Driver::start().await;
+    let bridge = driver.handle.add_device("bridge-1").await.unwrap();
+    add_switch(&bridge, "a", SwitchState::On).await;
+    let mut wanted = bridge.wanted();
+    let released = async |wanted: &mut Wanted| {
+        let released = tokio::time::timeout(SOON, wanted.released()).await;
+        released.expect("a release in time").unwrap();
+    };
+    let used = async |wanted: &mut Wanted| {
+        let released = tokio::time::timeout(SILENCE, wanted.released()).await;
+        assert!(released.is_err(), "an unexpected release");
+    };
+
+    let mut first = TestRemote::connect(driver.addr).await.unwrap();
+    subscribe(&mut first, &["a"]).await;
+    used(&mut wanted).await;
+    first.send_event("enter_standby", None).await.unwrap();
+    released(&mut wanted).await;
+    used(&mut wanted).await;
+
+    // Standby and back before the driver looked: the value did not change, the release is
+    // not lost.
+    first.send_event("exit_standby", None).await.unwrap();
+    first.send_event("enter_standby", None).await.unwrap();
+    first.send_event("exit_standby", None).await.unwrap();
+    let response = first.request("get_entity_states", None).await.unwrap();
+    assert_eq!(response["code"], 200);
+    assert!(wanted.get());
+    released(&mut wanted).await;
+    used(&mut wanted).await;
+
+    // While a second Remote uses the device, the standby of the first releases nothing.
+    let mut second = TestRemote::connect(driver.addr).await.unwrap();
+    subscribe(&mut second, &["a"]).await;
+    first.send_event("enter_standby", None).await.unwrap();
+    used(&mut wanted).await;
+
+    bridge.remove().await.unwrap();
+    assert!(matches!(wanted.released().await, Err(Error::Stopped)));
+}
+
 /// A device with more entities than the queue of a connection holds messages: the queue counts
 /// the connection change once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

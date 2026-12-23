@@ -236,9 +236,12 @@ impl Workers {
             let wait = self.device_waits.get(&device).copied();
             let wait = wait.unwrap_or(self.connect_wait);
             let connection = self.connections.get(&device).filter(|_| !wait.is_zero())?;
+            let connection = connection.subscribe();
+            let released = *connection.borrow() == DeviceConnection::Connected;
             Some(ConnectWait {
-                connection: connection.subscribe(),
+                connection,
                 until: now + wait,
+                released,
             })
         });
         let hold = dispatch.hold.zip(ticket.clone());
@@ -539,6 +542,9 @@ pub(crate) async fn run(
                         sender.send_modify(|device| {
                             if let Some(value) = value {
                                 device.wanted = value;
+                                if !value {
+                                    device.releases += 1;
+                                }
                             }
                             if woken {
                                 device.wakes += 1;
