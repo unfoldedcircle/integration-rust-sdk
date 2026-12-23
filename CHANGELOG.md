@@ -385,7 +385,7 @@ _Changes in the next release_
   reason; it comes from the type of the value, not from a file. A store succeeds once the new content has replaced the file, even if the
   directory cannot be synced afterwards. A leftover temporary file of an interrupted store is replaced, so the stored
   file always has mode `0600` on Unix.
-- Uses `uc_api` 0.27.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
+- Uses `uc_api` 0.27.1. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
   `NumberField::steps` takes any number, so that a setup field can step by `0.5`.
 - Implements Integration API 0.21.1 (`INTEGRATION_API_VERSION`).
 - `ClimateCommand::HvacMode` is a struct variant with the optional target `temperature` a Remote may send with
