@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-9ea5826d.js";
+            window.path_to_searchindex_js = "searchindex-ecbd8286.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -303,6 +303,24 @@ assert_eq!(update, same);
 <p><code>update</code> fails only with <code>Error::Stopped</code>, when the driver is not running anymore. An update of an entity that was
 removed is ignored.</p>
 <p>Report what the device confirms, not what was commanded: the Remote shows what the entity reports.</p>
+<p>An attribute that is not set in an update keeps its value. When the device no longer gives one, such as the brightness
+of a light that is off, withdraw it: the update sends <code>null</code>, and the Remote no longer shows a value.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Update</th><th>Withdraws</th></tr>
+</thead>
+<tbody>
+<tr><td><code>LightUpdate</code></td><td><code>no_brightness()</code>, <code>no_color()</code> (hue and saturation), <code>no_color_temperature()</code></td></tr>
+<tr><td><code>CoverUpdate</code></td><td><code>no_position()</code>, <code>no_tilt_position()</code></td></tr>
+<tr><td><code>ClimateUpdate</code></td><td><code>no_current_temperature()</code>, <code>no_target_temperature()</code></td></tr>
+<tr><td><code>SelectUpdate</code></td><td><code>no_current_option()</code>, <code>no_options()</code></td></tr>
+<tr><td><code>SensorUpdate</code>, <code>NumberUpdate</code></td><td><code>no_value()</code></td></tr>
+<tr><td><code>MediaPlayerUpdate</code></td><td>the <code>clear_</code> methods, see <a href="media-players.html#clearing-attributes">Clearing attributes</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A value set after the withdrawal in the same update is kept.</p>
 <p>The position of a media player has rules of its own: see the documentation of <code>MediaPlayerUpdate::position</code> and
 <a href="porting.html#media-position-report-jumps-not-seconds">Media position</a> in the porting guide.</p>
 <h2 id="commands"><a class="header" href="#commands">Commands</a></h2>
@@ -567,6 +585,8 @@ knows is offered every entity.</p>
 </tbody>
 </table>
 </div>
+<p>A cover reports its tilt position with <code>CoverUpdate::tilt_position</code>. The Integration API marks tilt as planned: a
+Remote may not show it yet, and there is no tilt feature or command.</p>
 <h2 id="testing"><a class="header" href="#testing">Testing</a></h2>
 <p>A command handler runs in a unit test with <code>EntityHandle::for_test</code>, and <code>Entity::definition()</code> shows what a
 definition sends, see <a href="testing.html#a-command-handler-and-an-entity-definition">Testing a driver</a>.</p>

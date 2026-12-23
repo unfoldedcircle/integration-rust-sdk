@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-9ea5826d.js";
+            window.path_to_searchindex_js = "searchindex-ecbd8286.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -264,7 +264,7 @@ update is expected:</p>
     .duration(562)
     .position(0);
 <span class="boring">}</span></code></pre>
-<h3 id="clearing-the-media"><a class="header" href="#clearing-the-media">Clearing the media</a></h3>
+<h3 id="clearing-attributes"><a class="header" href="#clearing-attributes">Clearing attributes</a></h3>
 <p>An attribute that is not set in an update keeps its value. To take a value away, clear it: the update sends <code>null</code>, and
 the Remote no longer shows a value.</p>
 <div class="table-wrapper">
@@ -276,6 +276,10 @@ the Remote no longer shows a value.</p>
 <tr><td><code>clear_media()</code></td><td>everything that describes the media: the position and its time, the duration, the title, artist, album and playlist, the id and type, and the images</td></tr>
 <tr><td><code>clear_position()</code></td><td>the position and its time, so that the Remote stops counting, such as for a live stream</td></tr>
 <tr><td><code>clear_duration()</code></td><td>the duration</td></tr>
+<tr><td><code>clear_volume()</code>, <code>clear_muted()</code></td><td>the volume, whether it is muted</td></tr>
+<tr><td><code>clear_repeat()</code>, <code>clear_shuffle()</code></td><td>the repeat mode, whether it shuffles</td></tr>
+<tr><td><code>clear_source()</code>, <code>clear_source_list()</code></td><td>the source, the list of sources</td></tr>
+<tr><td><code>clear_sound_mode()</code>, <code>clear_sound_mode_list()</code></td><td>the sound mode, the list of sound modes</td></tr>
 </tbody>
 </table>
 </div>
