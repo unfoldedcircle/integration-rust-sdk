@@ -35,6 +35,12 @@ pub enum DeviceConnection {
     Disconnected,
     /// The driver cannot reach the device. Its entities are shown as unavailable.
     Unreachable,
+    /// The device refused the credentials of the driver. Its entities are shown as
+    /// unavailable, as for [`Unreachable`](Self::Unreachable); an error tells a Remote the
+    /// difference with its [code](crate::ErrorCode::DeviceUnauthorized). The
+    /// [`Supervisor`](crate::supervisor::Supervisor) reports it after
+    /// [`ConnectError::Unauthorized`](crate::supervisor::ConnectError::Unauthorized).
+    Unauthorized,
 }
 
 impl DeviceConnection {
@@ -44,8 +50,23 @@ impl DeviceConnection {
     pub(crate) fn hides_entities(self, hidden_before: bool) -> bool {
         match self {
             Self::Connecting => hidden_before,
-            Self::Unreachable => true,
+            Self::Unreachable | Self::Unauthorized => true,
             Self::Connected | Self::Disconnected => false,
+        }
+    }
+
+    /// Whether the driver cannot use the device: it cannot reach it, or was refused.
+    pub(crate) fn failed(self) -> bool {
+        matches!(self, Self::Unreachable | Self::Unauthorized)
+    }
+
+    /// The reason an error names for a device in this connection, if the device cannot be
+    /// used.
+    pub(crate) fn error_code(self) -> Option<crate::ErrorCode> {
+        match self {
+            Self::Unreachable => Some(crate::ErrorCode::DeviceUnreachable),
+            Self::Unauthorized => Some(crate::ErrorCode::DeviceUnauthorized),
+            Self::Connected | Self::Connecting | Self::Disconnected => None,
         }
     }
 }
@@ -56,7 +77,8 @@ impl DeviceConnection {
 /// A device groups entities. The driver tells the library whether it is connected to the device,
 /// and the library does the rest:
 ///
-/// - While the device is [unreachable](DeviceConnection::Unreachable), and while it
+/// - While the device is [unreachable](DeviceConnection::Unreachable) or
+///   [refused the credentials](DeviceConnection::Unauthorized), and while it
 ///   [connects](DeviceConnection::Connecting) again after that, Remotes see its entities as
 ///   unavailable. The attributes of the entities are kept and shown again when the device is
 ///   back. A device that connects after it was connected or disconnected keeps the states of
@@ -147,8 +169,28 @@ impl DeviceHandle {
         self.wanted.has_changed().is_err()
     }
 
+    /// Whether the device of this handle was removed.
+    pub(crate) fn is_removed(&self) -> bool {
+        self.removed()
+    }
+
+    /// Which device of its id the handle belongs to.
+    pub(crate) fn instance(&self) -> Instance {
+        self.instance
+    }
+
+    /// The queue of the engine.
+    pub(crate) fn commands(&self) -> &mpsc::Sender<Command> {
+        &self.commands
+    }
+
+    /// The lane that executes the commands of the entities of the device.
+    pub(crate) fn lane(&self) -> &Lane {
+        &self.lane
+    }
+
     /// The device for an entity to add, unless the device was removed.
-    fn device(&self) -> Result<Option<(String, Instance)>, Error> {
+    pub(crate) fn device(&self) -> Result<Option<(String, Instance)>, Error> {
         if self.commands.is_closed() {
             Err(Error::Stopped)
         } else if self.removed() {
@@ -280,8 +322,9 @@ impl DeviceHandle {
     ///
     /// A device is wanted while at least one Remote is connected, not in standby, has not asked
     /// the driver to disconnect, and is subscribed to at least one entity of the device. A
-    /// driver that connects to its device only while it is wanted saves the battery of the
-    /// device and of the Remote.
+    /// [hub](crate::hub) needs no subscription: it is wanted while such a Remote is connected,
+    /// also without entities. A driver that connects to its device only while it is wanted
+    /// saves the battery of the device and of the Remote.
     ///
     /// [`Wanted::woken`] tells each time a Remote starts to use the device, which is the
     /// moment to connect to it again or to read its state again.

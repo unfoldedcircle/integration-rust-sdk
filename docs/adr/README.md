@@ -38,3 +38,5 @@ what is currently in force. See [docs/workflow.md](../workflow.md) and
 | [0009](0009-texts-come-from-catalogs-in-icu-messageformat.md) | Texts for the user come from catalogs of ICU MessageFormat, never from code | Accepted |
 | [0010](0010-the-device-state-is-the-drivers-not-a-devices.md) | The device state is the driver's; a device connection only affects its entities | Accepted |
 | [0011](0011-artwork-is-a-reference-the-library-delivers-per-remote.md) | Artwork is a reference; the library decides how each Remote gets it | Accepted |
+| [0012](0012-an-answer-about-entities-may-wait-for-a-hub.md) | An answer about entities may wait for a hub; the registry stays its only source | Accepted |
+| [0013](0013-a-text-code-refines-the-status-code-of-an-error.md) | A text code refines the status code of an error; the list is the Integration API's | Accepted |

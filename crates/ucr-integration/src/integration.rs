@@ -21,7 +21,9 @@ use crate::entity::worker::Lane;
 use crate::entity::{self, CommandHandler, Entity, EntityHandle, EntityKind};
 use crate::entity::{MediaPlayer, VoiceAssistant};
 use crate::env::Environment;
+use crate::hub::HubHandle;
 use crate::media::MediaBrowser;
+use crate::remotes::Remotes;
 use crate::setup::{self, ErasedFlow, SetupFlow};
 use crate::transport::{self, Config, Listener, Security};
 use crate::voice::VoiceHandler;
@@ -63,6 +65,8 @@ pub struct Integration {
     command_timeout: Duration,
     discovery: Discovery,
     commands: mpsc::Sender<Command>,
+    /// The Remotes that are connected, as the engine publishes them.
+    remotes: Remotes,
     /// The engine runs from `bind` on, so that handles work before the driver serves Remotes.
     engine: JoinHandle<()>,
     stop: CancellationToken,
@@ -101,6 +105,7 @@ impl Integration {
             setup_timeout: None,
             command_timeout: Duration::from_secs(10),
             connect_wait: Duration::from_millis(1500),
+            refresh_wait: Duration::from_secs(5),
             #[cfg(feature = "artwork")]
             artwork: crate::artwork::ArtworkConfig::default(),
             config: Config {
@@ -123,7 +128,8 @@ impl Integration {
             self.commands.clone(),
             self.command_timeout,
             self.discovery.clone(),
-        );
+        )
+        .with_remotes(self.remotes.clone());
         #[cfg(feature = "artwork")]
         let handle = handle.with_artwork(self.artwork.clone());
         handle
@@ -294,6 +300,7 @@ pub struct IntegrationBuilder {
     setup_timeout: Option<Duration>,
     command_timeout: Duration,
     connect_wait: Duration,
+    refresh_wait: Duration,
     #[cfg(feature = "artwork")]
     artwork: crate::artwork::ArtworkConfig,
     config: Config,
@@ -492,6 +499,35 @@ impl IntegrationBuilder {
         self
     }
 
+    /// Sets how long an answer about entities waits for a [hub](crate::hub), at most. When a
+    /// Remote asks for the available entities or for the entity states while it uses a hub
+    /// that is not loaded yet, or one with a [refresh function](crate::hub::Refresh), the
+    /// answer waits for the hub. When this time has run out, the library answers with the
+    /// entities it has, and what the hub brings later is sent as events. Only the answer
+    /// waits: other requests of the Remote are handled meanwhile.
+    ///
+    /// The default is 5 seconds, half of the 10 seconds a Remote waits for the answer: longer
+    /// than about 8 seconds lets the Remote give up first. Zero turns the wait off. A driver
+    /// without a hub never waits.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use ucr_integration::{DriverMetadata, Integration};
+    ///
+    /// # async fn example(metadata: DriverMetadata) -> Result<(), ucr_integration::Error> {
+    /// let integration = Integration::builder(metadata)
+    ///     .refresh_wait(Duration::from_secs(3))
+    ///     .bind()
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn refresh_wait(mut self, wait: Duration) -> Self {
+        self.refresh_wait = wait;
+        self
+    }
+
     /// Sets how artwork is cached and how Remotes get it. Without it the defaults of
     /// [`ArtworkConfig`](crate::artwork::ArtworkConfig) apply. Needs the feature `artwork`.
     ///
@@ -652,7 +688,9 @@ impl IntegrationBuilder {
             }
         }
         let metadata = Arc::new(self.metadata);
-        let mut core = Core::new(metadata.clone(), self.config.token.clone());
+        let core = Core::new(metadata.clone(), self.config.token.clone());
+        let mut core = core.with_hub_wait(!self.refresh_wait.is_zero());
+        let (remotes, remotes_rx) = watch::channel(Arc::from(Vec::new()));
         if self.setup.is_some() {
             core = core.with_setup_flow();
         }
@@ -678,6 +716,8 @@ impl IntegrationBuilder {
             discovery.clone(),
             self.command_timeout,
             self.connect_wait,
+            self.refresh_wait,
+            remotes,
             #[cfg(feature = "artwork")]
             artwork.clone(),
             stop.clone(),
@@ -706,6 +746,7 @@ impl IntegrationBuilder {
             command_timeout: self.command_timeout,
             discovery,
             commands,
+            remotes: Remotes::new(remotes_rx),
             engine,
             _stop_on_drop: stop.clone().drop_guard(),
             stop,
@@ -861,6 +902,8 @@ pub struct IntegrationHandle {
     commands: mpsc::Sender<Command>,
     command_timeout: Duration,
     discovery: Discovery,
+    /// The Remotes that are connected; of no running driver, none.
+    remotes: Remotes,
     /// `None`: the handle of no running driver.
     #[cfg(feature = "artwork")]
     artwork: Option<crate::artwork::ArtworkStore>,
@@ -876,9 +919,41 @@ impl IntegrationHandle {
             commands,
             command_timeout,
             discovery,
+            remotes: Remotes::none(),
             #[cfg(feature = "artwork")]
             artwork: None,
         }
+    }
+
+    /// The handle with the Remotes of the running driver.
+    pub(crate) fn with_remotes(mut self, remotes: Remotes) -> Self {
+        self.remotes = remotes;
+        self
+    }
+
+    /// The Remotes that are connected and authenticated, as a value that can be waited on:
+    /// their host name and language, whether they are awake, and what they subscribed to.
+    /// See [`Remotes`].
+    ///
+    /// The library decides what each Remote is sent, and a driver needs none of this to
+    /// report its entities. It is for a hub that has to be told which entities to report, and
+    /// for texts in the language of the user. A handle of no running driver, as in the test
+    /// of a setup flow, has an empty list.
+    ///
+    /// ```no_run
+    /// # async fn example(handle: ucr_integration::IntegrationHandle) -> Result<(), ucr_integration::Error> {
+    /// let mut remotes = handle.remotes();
+    /// loop {
+    ///     let awake = remotes.get().into_iter().filter(|remote| remote.awake);
+    ///     for remote in awake {
+    ///         println!("{} uses the language {:?}", remote.id, remote.language);
+    ///     }
+    ///     remotes.changed().await?;
+    /// }
+    /// # }
+    /// ```
+    pub fn remotes(&self) -> Remotes {
+        self.remotes.clone()
     }
 
     /// The handle with the artwork store of the driver.
@@ -1045,13 +1120,57 @@ impl IntegrationHandle {
     /// [`Error::DuplicateDevice`] if a device with the same id exists, [`Error::Stopped`] if
     /// the driver is not running anymore.
     pub async fn add_device(&self, id: impl Into<String>) -> Result<DeviceHandle, Error> {
-        let id = id.into();
+        self.add(id.into(), false).await
+    }
+
+    /// Adds a hub to the driver: a device whose entities are known only after the driver has
+    /// connected to it, such as a home automation hub with the devices of the user. See the
+    /// module [`hub`](crate::hub).
+    ///
+    /// A hub is wanted while a Remote is connected, awake and has not asked to disconnect,
+    /// also without entities: so the driver connects, reads the entities and gives them to
+    /// the library as a [list](crate::hub::EntityList). Until then, the requests of a Remote
+    /// for the entities wait for the hub.
+    ///
+    /// ```no_run
+    /// use ucr_integration::supervisor::{ConnectError, Link, Supervisor};
+    ///
+    /// # async fn example(handle: ucr_integration::IntegrationHandle) -> Result<(), ucr_integration::Error> {
+    /// let hub = handle.add_hub("home").await?;
+    /// let of = hub.clone();
+    /// Supervisor::new(hub.device()).run(move |link: Link| {
+    ///     let hub = of.clone();
+    ///     async move {
+    ///         // Connect to the hub here.
+    ///         link.connected().await;
+    ///         // Read its entities, put them into the list, and give the full list.
+    ///         let list = hub.entity_list();
+    ///         list.replace_all().await.ok();
+    ///         link.released().await;
+    ///         Ok::<(), ConnectError>(())
+    ///     }
+    /// });
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::DuplicateDevice`] if a device with the same id exists, [`Error::Stopped`] if
+    /// the driver is not running anymore.
+    pub async fn add_hub(&self, id: impl Into<String>) -> Result<HubHandle, Error> {
+        self.add(id.into(), true).await.map(HubHandle::new)
+    }
+
+    /// Adds a device, or a device that is a hub.
+    async fn add(&self, id: String, hub: bool) -> Result<DeviceHandle, Error> {
         let (wanted, wanted_rx) = watch::channel(Use::default());
         let (reply, result) = oneshot::channel();
         let instance = Instance::next();
         let add = Command::AddDevice {
             id: id.clone(),
             instance,
+            hub,
             wanted,
             reply,
         };

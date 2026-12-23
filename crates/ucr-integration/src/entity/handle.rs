@@ -4,6 +4,7 @@ use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -16,9 +17,9 @@ use crate::media::{self, ErasedBrowser, MediaBrowser};
 use crate::voice::{self, VoiceHandler};
 
 /// A handler that is shared with the media browser of its entity.
-struct Shared<H>(Arc<H>);
+pub(crate) struct SharedHandler<H>(pub(crate) Arc<H>);
 
-impl<K: EntityKind, H: CommandHandler<K>> CommandHandler<K> for Shared<H> {
+impl<K: EntityKind, H: CommandHandler<K>> CommandHandler<K> for SharedHandler<H> {
     fn command(
         &self,
         entity: &EntityHandle<K>,
@@ -46,7 +47,7 @@ where
         lane,
         device,
         entity,
-        Shared(handler),
+        SharedHandler(handler),
         Some(browser),
     )
     .await
@@ -69,7 +70,7 @@ pub(crate) async fn add_voice_assistant(
     let add = Command::AddEntity {
         def: entity.def,
         attributes: entity.attributes,
-        instance: handle.instance,
+        instance: handle.instance(),
         device,
         executor: Executor::Voice(voice::erase(handler)),
         browser: None,
@@ -114,7 +115,7 @@ async fn add_with<K: EntityKind>(
     let add = Command::AddEntity {
         def: entity.def,
         attributes: entity.attributes,
-        instance: handle.instance,
+        instance: handle.instance(),
         device,
         executor: Executor::Lane {
             jobs: lane.jobs(),
@@ -215,14 +216,18 @@ where
 }
 
 /// An entity of a running driver. Returned by
-/// [`IntegrationHandle::add_entity`](crate::IntegrationHandle::add_entity).
+/// [`IntegrationHandle::add_entity`](crate::IntegrationHandle::add_entity), by
+/// [`DeviceHandle::add_entity`](crate::DeviceHandle::add_entity) and by the `put` methods of
+/// an [`EntityList`](crate::hub::EntityList).
 ///
 /// Handles are cheap to clone and can be used from any task. Dropping a handle does not remove
-/// the entity.
+/// the entity. A handle belongs to the one entity it was returned for: after the entity was
+/// removed it changes nothing, also when an entity with the same id was added since.
 pub struct EntityHandle<K: EntityKind> {
     id: Arc<str>,
-    /// Which entity of this id the handle belongs to.
-    instance: Instance,
+    /// Which entity of this id the handle belongs to, shared with its clones: a list sets it
+    /// to the instance of the entity its hub has already, once the engine has taken the list.
+    instance: Arc<AtomicU64>,
     commands: mpsc::Sender<Command>,
     kind: PhantomData<fn() -> K>,
 }
@@ -298,10 +303,21 @@ impl<K: EntityKind> EntityHandle<K> {
     pub(crate) fn new(id: &str, commands: mpsc::Sender<Command>) -> Self {
         Self {
             id: id.into(),
-            instance: Instance::next(),
+            instance: Arc::new(AtomicU64::new(Instance::next().0)),
             commands,
             kind: PhantomData,
         }
+    }
+
+    /// Which entity of its id the handle belongs to.
+    pub(crate) fn instance(&self) -> Instance {
+        Instance(self.instance.load(Ordering::Relaxed))
+    }
+
+    /// Where the instance of the handle and its clones is kept, for the list that returned
+    /// the handle.
+    pub(crate) fn instance_cell(&self) -> Arc<AtomicU64> {
+        self.instance.clone()
     }
 
     /// The id of the entity.
@@ -327,7 +343,7 @@ impl<K: EntityKind> EntityHandle<K> {
             return Ok(());
         }
         let id = self.id.to_string();
-        let instance = self.instance;
+        let instance = self.instance();
         self.commands
             .send(Command::Input(Input::UpdateEntity {
                 id,
@@ -342,7 +358,9 @@ impl<K: EntityKind> EntityHandle<K> {
     ///
     /// The attributes of the entity and the subscriptions of the Remotes are kept; attributes
     /// set on `entity` are not applied. Remotes that support it are told about the new
-    /// definition, others see it when they request the available entities again.
+    /// definition, others see it when they request the available entities again. The
+    /// definition the entity has already sends nothing: a definition is the same when all its
+    /// fields are equal, the features in the same order.
     ///
     /// # Errors
     ///
@@ -361,7 +379,7 @@ impl<K: EntityKind> EntityHandle<K> {
         K::validate(&entity.def.features, &entity.def.options).map_err(Error::InvalidEntity)?;
         let (reply, result) = oneshot::channel();
         let def = entity.def;
-        let instance = self.instance;
+        let instance = self.instance();
         self.request(
             Command::RedefineEntity {
                 def,
@@ -386,7 +404,7 @@ impl<K: EntityKind> EntityHandle<K> {
     pub async fn remove(&self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
         let id = self.id.to_string();
-        let instance = self.instance;
+        let instance = self.instance();
         self.request(
             Command::RemoveEntity {
                 id,
@@ -416,7 +434,7 @@ impl<K: EntityKind> Clone for EntityHandle<K> {
     fn clone(&self) -> Self {
         Self {
             id: self.id.clone(),
-            instance: self.instance,
+            instance: self.instance.clone(),
             commands: self.commands.clone(),
             kind: PhantomData,
         }

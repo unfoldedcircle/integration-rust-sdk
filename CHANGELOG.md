@@ -11,6 +11,37 @@ _Changes in the next release_
 
 ### Added
 
+- Hubs: `IntegrationHandle::add_hub(id)` adds a device whose entities are known only after the driver has connected
+  to it, and returns a `HubHandle` (module `hub`). A hub is wanted while a Remote is connected, awake and has not asked
+  to disconnect, also without entities and without a subscription. Wakes, releases and the supervisor work as for any
+  device, through `HubHandle::device()`. See the new chapter "Hubs" of the cookbook and the example `hub` (#230).
+- `HubHandle::entity_list()` gives the entities of a hub as an `EntityList`, in one step: `put`, `put_media_player` and
+  `put_voice_assistant` collect the entities, `apply()` adds new ones and changes the ones that differ, and
+  `replace_all()` also removes the entities of the hub that are not in the list. An entity that is the same sends
+  nothing, and a list counts once toward what waits to be sent to a Remote, however long it is. An entity the hub has
+  already keeps its handler, and the handle the list returns is one more handle of it (#230).
+- An answer about entities waits for a hub that is loading. The library knows whether a hub is loaded: from
+  `replace_all` until the driver reports a connection other than `Connected`, or until a hub with a supervisor stops
+  being wanted. While a Remote uses a hub that is not loaded, `get_available_entities` and `get_entity_states` are
+  answered when the hub is loaded, at most after `IntegrationBuilder::refresh_wait`, 5 seconds by default; zero turns
+  the wait off. Only the answer waits. A hub that is unreachable or refused the credentials is not waited for. While the
+  entity states of a Remote wait, it is sent no `entity_change`: the answer has every state (#230).
+- A driver that has no entity because a hub was never loaded answers `get_available_entities` and
+  `get_entity_states` with status 503 and a reason, instead of an empty list (#230).
+- `HubHandle::set_refresh(refresh)` sets a `Refresh` function that the library calls before it answers one of the two
+  requests for a hub that is loaded, for a hub that does not tell about every added or removed device. One refresh of
+  a hub runs at a time; `RefreshRequest` tells which request it is for (#230).
+- `ErrorCode`: the text code of an error response as a typed, non-exhaustive enum, each with its status code. New
+  codes, all with status 503: `DEVICE_UNREACHABLE`, `DEVICE_UNAUTHORIZED` and `ENTITIES_LOADING`, next to the generic
+  `SERVICE_UNAVAILABLE`. `CommandError::code()` is public and returns the `ErrorCode`, and
+  `CommandError::DeviceUnreachable` and `DeviceUnauthorized` let a handler name the reason itself. A client that does not
+  know a text code acts on the status code, which the Remote does today (#230).
+- `DeviceConnection::Unauthorized`: the device refused the credentials of the driver. Its entities are unavailable, as
+  for `Unreachable`, and an error names `DEVICE_UNAUTHORIZED` (#230).
+- `IntegrationHandle::remotes()` returns the Remotes that are connected and authenticated, as a value that can be
+  waited on: `RemoteInfo` with an id, the host name, the language, whether the Remote is awake, and what it subscribed
+  to (`Subscribed`), also ids of entities that do not exist. The library asks a Remote for its localization again at
+  each `connect` and at each end of a standby, since the Integration API has no event for a changed language (#230).
 - Typed updates can withdraw an attribute that the device no longer gives: the update sends `null`, and the Remote no
   longer shows a value. `LightUpdate::no_brightness`, `no_color` (hue and saturation) and `no_color_temperature`;
   `CoverUpdate::no_position`; `ClimateUpdate::no_current_temperature` and `no_target_temperature`;
@@ -322,6 +353,20 @@ _Changes in the next release_
 
 ### Changed
 
+- A handler's `CommandError::ServiceUnavailable`, and that of a media browser, is sent with the text code
+  `DEVICE_UNREACHABLE` or `DEVICE_UNAUTHORIZED` when the entity belongs to a device that the driver reported as
+  `Unreachable` or `Unauthorized`. Before, the text code was always `SERVICE_UNAVAILABLE`. The status code is 503 as
+  before, and the message is the one of the handler. A driver without a hub sees this too (#230).
+- A command, a browse or a search request for an entity the driver does not have is answered with status 503 and the
+  reason, such as `ENTITIES_LOADING`, while the driver has a hub that was never loaded, in place of 404: the entity
+  may be one of that hub. Without such a hub it is 404 `NOT_FOUND` as before (#230).
+- A `Supervisor` reports `DeviceConnection::Unauthorized` after `ConnectError::Unauthorized`, in place of
+  `Unreachable`. The entities are unavailable as before (#230).
+- `EntityHandle::redefine` with the definition the entity has already sends no `entity_available`. A definition is
+  the same when all its fields are equal, the features in the same order (#230).
+- A `Supervisor` waits until a connect function it ended has stopped, before it reports the connection and before it
+  calls the function again. A function that blocks its thread without awaiting now delays the next attempt instead of
+  running beside it (#230).
 - The connections of Remotes have `TCP_NODELAY` set. When one step sent several messages to a Remote, such as the
   changes of many entities, all but the first could wait about 40 ms for the acknowledgement of the first (#224).
 - A media item can have an id with up to 2048 characters instead of 255. Remote firmware 2.15.0 and older would refuse

@@ -630,13 +630,19 @@ pub(crate) fn erase(browser: Arc<impl MediaBrowser>) -> ErasedBrowser {
     })
 }
 
+/// The request a media browser answers: who asked, and for which entity.
+pub(crate) struct Asked {
+    pub(crate) conn: ConnId,
+    pub(crate) req_id: u32,
+    pub(crate) entity_id: String,
+}
+
 /// Starts the task that runs a browser for a request and reports the answer to the engine.
 pub(crate) fn spawn(
     browser: &ErasedBrowser,
     query: MediaQuery,
     max_id: usize,
-    conn: ConnId,
-    req_id: u32,
+    asked: Asked,
     deadline: Duration,
     engine: mpsc::Sender<Command>,
 ) {
@@ -659,8 +665,9 @@ pub(crate) fn spawn(
             }
         };
         let finished = Input::MediaFinished {
-            conn,
-            req_id,
+            conn: asked.conn,
+            req_id: asked.req_id,
+            entity_id: asked.entity_id,
             result,
         };
         // An error means the engine has stopped.
@@ -960,12 +967,16 @@ mod tests {
     async fn answer(query: MediaQuery) -> Result<MediaAnswer, CommandError> {
         let (engine, mut inputs) = mpsc::channel(1);
         let browser = erase(Arc::new(Library));
+        let asked = Asked {
+            conn: 4,
+            req_id: 9,
+            entity_id: "player".into(),
+        };
         spawn(
             &browser,
             query,
             MAX_ID,
-            4,
-            9,
+            asked,
             Duration::from_millis(50),
             engine,
         );
@@ -974,6 +985,7 @@ mod tests {
                 conn: 4,
                 req_id: 9,
                 result,
+                ..
             })) => result,
             _ => panic!("the task reports the answer"),
         }

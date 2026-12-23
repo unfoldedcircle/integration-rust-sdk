@@ -55,7 +55,10 @@
 //! - It is [connected](DeviceConnection::Connected) from [`Link::connected`] on, and the
 //!   entities show their state.
 //! - It is [unreachable](DeviceConnection::Unreachable), and its entities unavailable, after
-//!   an attempt failed and while the supervisor waits for the next one.
+//!   an attempt failed and while the supervisor waits for the next one. After
+//!   [`ConnectError::Unauthorized`] it is [unauthorized](DeviceConnection::Unauthorized)
+//!   instead: the entities are unavailable as well, and an error tells a Remote the reason
+//!   with its [code](crate::ErrorCode).
 //! - It is [disconnected](DeviceConnection::Disconnected) after the function closed a
 //!   connection because no Remote uses the device. The entities keep their state.
 //!
@@ -435,9 +438,9 @@ impl Supervisor {
             // it runs makes the next attempt at once.
             retries.borrow_and_update();
             let started = Instant::now();
-            let mut attempt = Attempt(tokio::spawn(connect(link)));
+            let mut attempt = Attempt::new(tokio::spawn(connect(link)));
             let result = tokio::select! {
-                result = &mut attempt.0 => Some(result),
+                result = attempt.returned() => Some(result),
                 // No Remote uses the device anymore, also when one wants it again by now, or
                 // the device is gone.
                 _ = wanted.released() => None,
@@ -452,7 +455,9 @@ impl Supervisor {
                         self.wait_for_release(&id, &mut attempt, wanted.clone())
                             .await;
                     }
-                    drop(attempt);
+                    // What the function still sent is in the queue of the engine before the
+                    // report below, and the next function never runs beside this one.
+                    attempt.end().await;
                     if up.get().is_some() {
                         settled = DeviceConnection::Disconnected;
                         failed = 0;
@@ -498,7 +503,11 @@ impl Supervisor {
                 }
                 (false, failed) => Some(self.policy.random_delay(failed)),
             };
-            settled = DeviceConnection::Unreachable;
+            settled = if unauthorized {
+                DeviceConnection::Unauthorized
+            } else {
+                DeviceConnection::Unreachable
+            };
             if self.device.set_connection(settled).await.is_err() {
                 break;
             }
@@ -540,7 +549,7 @@ impl Supervisor {
             tokio::time::sleep_until(deadline).await;
         };
         tokio::select! {
-            _ = &mut attempt.0 => {}
+            _ = attempt.returned() => {}
             () = tokio::time::sleep_until(deadline) => {
                 warn!(device = id, "the connect function did not return after its release");
             }
@@ -552,11 +561,41 @@ impl Supervisor {
 }
 
 /// A connect function that runs. Ended when dropped.
-struct Attempt(JoinHandle<Result<(), ConnectError>>);
+struct Attempt {
+    task: JoinHandle<Result<(), ConnectError>>,
+    /// Whether the function returned and its result was taken.
+    returned: bool,
+}
+
+impl Attempt {
+    fn new(task: JoinHandle<Result<(), ConnectError>>) -> Self {
+        Self {
+            task,
+            returned: false,
+        }
+    }
+
+    /// Waits until the function returns. An error means that it panicked.
+    async fn returned(&mut self) -> Result<Result<(), ConnectError>, tokio::task::JoinError> {
+        let result = (&mut self.task).await;
+        self.returned = true;
+        result
+    }
+
+    /// Ends the function and waits until it has stopped: nothing of it runs or sends
+    /// anything afterwards.
+    async fn end(mut self) {
+        if !self.returned {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+            self.returned = true;
+        }
+    }
+}
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
