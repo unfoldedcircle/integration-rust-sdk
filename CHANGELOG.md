@@ -311,6 +311,8 @@ _Changes in the next release_
 
 ### Changed
 
+- The connections of Remotes have `TCP_NODELAY` set. When one step sent several messages to a Remote, such as the
+  changes of many entities, all but the first could wait about 40 ms for the acknowledgement of the first (#224).
 - A media item can have an id with up to 2048 characters instead of 255. Remote firmware 2.15.0 and older would refuse
   the whole answer because of a single longer id, so such a Remote still gets only the items with an id of up to 255
   characters; the others are left out with a warning, as before.
