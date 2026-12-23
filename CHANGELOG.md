@@ -19,6 +19,8 @@ _Changes in the next release_
   `clear_sound_mode_list`. Before, a typed update could only set them, and the last value stayed (#223).
 - `CoverUpdate::tilt_position(percent)` and `no_tilt_position()` report the tilt position of a cover, 0 to 100. The
   Integration API marks tilt as planned: a Remote may not show it yet, and there is no tilt feature or command (#223).
+- `VoiceSession::timeout()`: the time limit of a voice session, the `timeout` of `voice_start` or 30 seconds. A driver
+  passes it on to its assistant, so that a run there ends with the session (#222).
 - The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
   action but `Pass`, for example `WebviewKey::BrowserHome` for a page that handles HOME itself. New
   `WebviewFunction::Home`, what HOME does by default, and `WebviewKey::BrowserHome`. A long press of HOME always closes
@@ -317,6 +319,8 @@ _Changes in the next release_
 
 ### Changed
 
+- The connections of Remotes have `TCP_NODELAY` set. When one step sent several messages to a Remote, such as the
+  changes of many entities, all but the first could wait about 40 ms for the acknowledgement of the first (#224).
 - A media item can have an id with up to 2048 characters instead of 255. Remote firmware 2.15.0 and older would refuse
   the whole answer because of a single longer id, so such a Remote still gets only the items with an id of up to 255
   characters; the others are left out with a warning, as before.
@@ -393,7 +397,7 @@ _Changes in the next release_
   reason; it comes from the type of the value, not from a file. A store succeeds once the new content has replaced the file, even if the
   directory cannot be synced afterwards. A leftover temporary file of an interrupted store is replaced, so the stored
   file always has mode `0600` on Unix.
-- Uses `uc_api` 0.27.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
+- Uses `uc_api` 0.27.1. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
   `NumberField::steps` takes any number, so that a setup field can step by `0.5`.
 - Implements Integration API 0.21.1 (`INTEGRATION_API_VERSION`).
 - `ClimateCommand::HvacMode` is a struct variant with the optional target `temperature` a Remote may send with

@@ -142,6 +142,14 @@ impl VoiceSession {
         self.info.speech_response
     }
 
+    /// The time limit of the session: the `timeout` the Remote sent with the command, or 30
+    /// seconds if it sent none. It counts from the start of the session, when the handler is
+    /// called; a handler that runs longer is dropped. A driver can pass it on to its
+    /// assistant, so that a run there ends with the session.
+    pub fn timeout(&self) -> Duration {
+        self.info.timeout
+    }
+
     /// Waits until the session is aborted: because the Remote disconnected, started a new
     /// session, or the audio was not what was announced.
     ///
@@ -358,6 +366,7 @@ mod tests {
         );
         assert_eq!(session.profile_id(), Some("de"));
         assert!(session.wants_speech_response());
+        assert_eq!(session.timeout(), TIMEOUT);
 
         let mut audio = Vec::new();
         while let Some(chunk) = session.next_chunk().await? {
