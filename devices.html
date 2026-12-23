@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3fd35c19.js";
+            window.path_to_searchindex_js = "searchindex-0cacedf1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-ef63b970.js"></script>
+        <script src="toc-b16f0682.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -191,6 +191,8 @@ the same with a <code>Supervisor</code>, for a device that cannot be reached at 
 a device reached over WebSocket, kept connected by a supervisor.</li>
 <li><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/devices.rs">devices</a>:
 several devices from a <code>DeviceStore</code>, which the setup fills.</li>
+<li><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs">hub</a>:
+a hub, whose entities are known only after the driver has connected. See <a href="hubs.html">Hubs</a>.</li>
 </ul>
 <h2 id="what-a-device-is"><a class="header" href="#what-a-device-is">What a device is</a></h2>
 <p>A device is a group of entities in the library. The Remote doesn’t see it: the Integration API knows only entities, and
@@ -247,7 +249,8 @@ fails with <code>Error::UnknownDevice</code>, and <code>set_connection</code> do
 <h2 id="when-to-connect"><a class="header" href="#when-to-connect">When to connect</a></h2>
 <p>A device is <em>wanted</em> while at least one Remote is connected, is not in standby, has not asked the driver to disconnect,
 and is subscribed to at least one entity of the device. A driver that connects only while its device is wanted saves
-the battery of the device and of the Remote.</p>
+the battery of the device and of the Remote. A <a href="hubs.html">hub</a> needs no subscription: it is wanted while such a Remote is
+connected, also before it has entities.</p>
 <p><code>DeviceHandle::wanted()</code> returns a <code>Wanted</code>:</p>
 <div class="table-wrapper">
 <table>
@@ -332,9 +335,10 @@ the entities, and nothing else:</p>
 </thead>
 <tbody>
 <tr><td><code>Disconnected</code></td><td>not connected, on purpose: nobody uses the device. A new device is in this state</td><td>keep the state they had</td></tr>
-<tr><td><code>Connecting</code></td><td>the driver connects</td><td>stay as they were: unavailable after <code>Unreachable</code>, else with their state</td></tr>
+<tr><td><code>Connecting</code></td><td>the driver connects</td><td>stay as they were: unavailable after <code>Unreachable</code> or <code>Unauthorized</code>, else with their state</td></tr>
 <tr><td><code>Connected</code></td><td>the driver is connected</td><td>show their state</td></tr>
 <tr><td><code>Unreachable</code></td><td>the driver can’t reach the device</td><td>are shown as unavailable</td></tr>
+<tr><td><code>Unauthorized</code></td><td>the device refused the credentials of the driver</td><td>are shown as unavailable</td></tr>
 </tbody>
 </table>
 </div>
@@ -344,6 +348,9 @@ back. Setting the connection the device has already does nothing.</p>
 that connects at once doesn’t make its entities unavailable for a moment each time a Remote wakes up.</p>
 <p>An entity can also report <code>Unavailable</code> as its own state while its device is connected: for example a zone of a
 receiver that is switched off at the mains.</p>
+<p><code>Unreachable</code> and <code>Unauthorized</code> look the same on a Remote today. They differ in what an error tells: when a command
+handler answers <code>CommandError::ServiceUnavailable</code> for an entity of such a device, the library sends the text code
+<code>DEVICE_UNREACHABLE</code> or <code>DEVICE_UNAUTHORIZED</code> with it, see <a href="entities.html#errors">Errors</a>.</p>
 <p><strong>A command waits while its device connects.</strong> A button press that wakes a Remote from standby sends its command
 before the Remote says it is awake. The library ends the standby, the device becomes wanted, and the driver starts to
 connect, but the command would reach the handler before the connection is there. So the library holds a command while
@@ -411,8 +418,8 @@ error when the device can’t be reached or refused the credentials:</p>
 <tr><th><code>ConnectError</code></th><th>The supervisor</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Unreachable(reason)</code></td><td>tries again after a delay</td></tr>
-<tr><td><code>Unauthorized(reason)</code></td><td>doesn’t try again by itself, only at a wake or <code>retry</code></td></tr>
+<tr><td><code>Unreachable(reason)</code></td><td>reports <code>Unreachable</code> and tries again after a delay</td></tr>
+<tr><td><code>Unauthorized(reason)</code></td><td>reports <code>Unauthorized</code> and doesn’t try again by itself, only at a wake or <code>retry</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -433,7 +440,9 @@ error when the device can’t be reached or refused the credentials:</p>
 <p>The function has five seconds to return after <code>released()</code> (<code>Supervisor::release_grace</code>); then it is ended. Once a
 Remote wants the device again, at most 250 milliseconds of it are left: a connection that doesn’t close at once is
 likely dead, and the Remote waits for the next one. A function that has not called <code>connected()</code> yet is ended at once:
-it has no connection to close.</p>
+it has no connection to close. The supervisor waits until a function it ended has stopped, before it reports the
+connection and before it calls the function again: two connect functions of one device never run at a time. A function
+that blocks its thread instead of awaiting holds the supervisor up.</p>
 <p>A command that arrives after the release, as the button press that wakes the Remote, doesn’t reach the released
 connection. It waits for the next one, within the connect wait (see “A command waits while its device connects” above). This holds only for a device with a
 supervisor: a driver without one may keep its connection over a standby.</p>
@@ -441,7 +450,8 @@ supervisor: a driver without one may keep its connection over a standby.</p>
 <ul>
 <li><code>Connecting</code> while an attempt runs;</li>
 <li><code>Connected</code> from <code>Link::connected</code> on;</li>
-<li><code>Unreachable</code> after an attempt failed, and while it waits for the next one;</li>
+<li><code>Unreachable</code> after an attempt failed, and while it waits for the next one; <code>Unauthorized</code> after the device refused
+the credentials;</li>
 <li><code>Disconnected</code> after the function closed a connection because no Remote uses the device.</li>
 </ul>
 <p>The device state of the driver is not touched.</p>
@@ -685,7 +695,7 @@ fast. Keep the <code>DeviceStore</code> of a test in a directory of its own: <co
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="media-players.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="hubs.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -699,7 +709,7 @@ fast. Keep the <code>DeviceStore</code> of a test in a directory of its own: <co
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="media-players.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="hubs.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

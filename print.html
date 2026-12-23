@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3fd35c19.js";
+            window.path_to_searchindex_js = "searchindex-0cacedf1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-ef63b970.js"></script>
+        <script src="toc-b16f0682.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -193,6 +193,8 @@ types are documented in the crate (<code>cargo doc --open -p ucr-integration</co
 <li><a href="#entities">Entities</a>: define entities, report their attributes, and handle their commands.</li>
 <li><a href="#devices-and-their-connections">Devices and their connections</a>: group entities by device, connect while a Remote uses it, the
 supervisor, and the list of configured devices.</li>
+<li><a href="#hubs">Hubs</a>: devices whose entities are known only after connecting, given as a list, and what a Remote sees
+until they are loaded.</li>
 <li><a href="#media-players">Media players</a>: the attributes and commands of a media player, the play position, and browsing
 and searching media.</li>
 <li><a href="#voice-assistants">Voice assistants</a>: the voice assistant entity and a voice session, from the audio to the response.</li>
@@ -231,6 +233,7 @@ has its own port, so several can run at once:</p>
 <tr><td><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/device.rs"><code>device</code></a></td><td>9093</td><td>a device with two entities, connected only while a Remote uses one of them</td></tr>
 <tr><td><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/supervisor.rs"><code>supervisor</code></a></td><td>9096</td><td>a device that a supervisor keeps connected</td></tr>
 <tr><td><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/long_command.rs"><code>long_command</code></a></td><td>9097</td><td>a remote entity whose commands take a while</td></tr>
+<tr><td><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs"><code>hub</code></a></td><td>9106</td><td>a hub whose entities are known only after connecting</td></tr>
 <tr><td><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/media_browse.rs"><code>media_browse</code></a></td><td>9098</td><td>a media player whose library a Remote can browse and search</td></tr>
 <tr><td><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/voice.rs"><code>voice</code></a></td><td>9099</td><td>a voice assistant that tells how much it heard</td></tr>
 </tbody>
@@ -546,11 +549,21 @@ text:</p>
 <tr><td><code>Timeout</code></td><td>408</td><td>the device did not answer in time</td></tr>
 <tr><td><code>Conflict(text)</code></td><td>409</td><td>the command conflicts with one that is running</td></tr>
 <tr><td><code>NotImplemented(text)</code></td><td>501</td><td>the entity does not support the command</td></tr>
-<tr><td><code>ServiceUnavailable(text)</code></td><td>503</td><td>the device cannot be reached at the moment</td></tr>
+<tr><td><code>ServiceUnavailable(text)</code></td><td>503</td><td>the command cannot be carried out at the moment</td></tr>
+<tr><td><code>DeviceUnreachable(text)</code></td><td>503</td><td>the device behind the entity cannot be reached</td></tr>
+<tr><td><code>DeviceUnauthorized(text)</code></td><td>503</td><td>the device behind the entity refused the credentials of the driver</td></tr>
 <tr><td><code>Failed(text)</code></td><td>500</td><td>the command failed for another reason</td></tr>
 </tbody>
 </table>
 </div>
+<p>Next to the status code, the response has a text code that names the reason, such as <code>SERVICE_UNAVAILABLE</code>.
+<code>CommandError::code()</code> returns it as an <code>ErrorCode</code>, and <code>ErrorCode::status()</code> the status code it belongs to. A client
+that does not know a text code acts on the status code.</p>
+<p><code>ServiceUnavailable</code> is the generic answer. When the entity belongs to a <a href="#devices-and-their-connections">device</a> that the driver reported
+as <code>Unreachable</code> or <code>Unauthorized</code>, the library sends the code of that connection with it: <code>DEVICE_UNREACHABLE</code> or
+<code>DEVICE_UNAUTHORIZED</code>. So a handler that answers “no connection” needs no more to tell the reason. Use
+<code>DeviceUnreachable</code> and <code>DeviceUnauthorized</code> to name the reason yourself, for a device behind a bridge that is
+connected for example. <a href="#error-codes">Hubs</a> has the whole list.</p>
 <p>A panic in a handler is caught: the Remote gets a 500, and the next command runs. This needs unwinding; with
 <code>panic = "abort"</code> the driver ends instead.</p>
 <h3 id="order-and-timeout"><a class="header" href="#order-and-timeout">Order and timeout</a></h3>
@@ -636,13 +649,15 @@ match command {
 <tr><th>Method</th><th>What it does</th></tr>
 </thead>
 <tbody>
-<tr><td><code>EntityHandle::redefine(entity)</code></td><td>replaces the definition, for example after the device got new features; the attributes and the subscriptions stay</td></tr>
+<tr><td><code>EntityHandle::redefine(entity)</code></td><td>replaces the definition, for example after the device got new features; the attributes and the subscriptions stay. The definition the entity has already sends nothing</td></tr>
 <tr><td><code>EntityHandle::remove()</code></td><td>removes the entity; removing it again does nothing</td></tr>
 <tr><td><code>DeviceHandle::remove()</code></td><td>removes the device and all its entities</td></tr>
 </tbody>
 </table>
 </div>
 <p>Remotes that support it are told. Others see a new definition when they request the available entities again.</p>
+<p>A driver whose entities come from a hub gives them as a list instead, in one step: <code>EntityList</code> adds, changes and
+removes what differs from the list, see <a href="#the-list-of-entities">Hubs</a>.</p>
 <p><code>redefine</code> takes an entity with the same id, or fails with <code>Error::InvalidEntity</code>; attributes set on it are not
 applied. After <code>remove</code>, a command that is running finishes, and the commands waiting behind it are answered as not
 found. An entity the user configured stays configured in the Remote and is shown as unavailable.</p>
@@ -767,6 +782,8 @@ the same with a <code>Supervisor</code>, for a device that cannot be reached at 
 a device reached over WebSocket, kept connected by a supervisor.</li>
 <li><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/devices.rs">devices</a>:
 several devices from a <code>DeviceStore</code>, which the setup fills.</li>
+<li><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs">hub</a>:
+a hub, whose entities are known only after the driver has connected. See <a href="#hubs">Hubs</a>.</li>
 </ul>
 <h2 id="what-a-device-is"><a class="header" href="#what-a-device-is">What a device is</a></h2>
 <p>A device is a group of entities in the library. The Remote doesn’t see it: the Integration API knows only entities, and
@@ -823,7 +840,8 @@ fails with <code>Error::UnknownDevice</code>, and <code>set_connection</code> do
 <h2 id="when-to-connect"><a class="header" href="#when-to-connect">When to connect</a></h2>
 <p>A device is <em>wanted</em> while at least one Remote is connected, is not in standby, has not asked the driver to disconnect,
 and is subscribed to at least one entity of the device. A driver that connects only while its device is wanted saves
-the battery of the device and of the Remote.</p>
+the battery of the device and of the Remote. A <a href="#hubs">hub</a> needs no subscription: it is wanted while such a Remote is
+connected, also before it has entities.</p>
 <p><code>DeviceHandle::wanted()</code> returns a <code>Wanted</code>:</p>
 <div class="table-wrapper">
 <table>
@@ -908,9 +926,10 @@ the entities, and nothing else:</p>
 </thead>
 <tbody>
 <tr><td><code>Disconnected</code></td><td>not connected, on purpose: nobody uses the device. A new device is in this state</td><td>keep the state they had</td></tr>
-<tr><td><code>Connecting</code></td><td>the driver connects</td><td>stay as they were: unavailable after <code>Unreachable</code>, else with their state</td></tr>
+<tr><td><code>Connecting</code></td><td>the driver connects</td><td>stay as they were: unavailable after <code>Unreachable</code> or <code>Unauthorized</code>, else with their state</td></tr>
 <tr><td><code>Connected</code></td><td>the driver is connected</td><td>show their state</td></tr>
 <tr><td><code>Unreachable</code></td><td>the driver can’t reach the device</td><td>are shown as unavailable</td></tr>
+<tr><td><code>Unauthorized</code></td><td>the device refused the credentials of the driver</td><td>are shown as unavailable</td></tr>
 </tbody>
 </table>
 </div>
@@ -920,6 +939,9 @@ back. Setting the connection the device has already does nothing.</p>
 that connects at once doesn’t make its entities unavailable for a moment each time a Remote wakes up.</p>
 <p>An entity can also report <code>Unavailable</code> as its own state while its device is connected: for example a zone of a
 receiver that is switched off at the mains.</p>
+<p><code>Unreachable</code> and <code>Unauthorized</code> look the same on a Remote today. They differ in what an error tells: when a command
+handler answers <code>CommandError::ServiceUnavailable</code> for an entity of such a device, the library sends the text code
+<code>DEVICE_UNREACHABLE</code> or <code>DEVICE_UNAUTHORIZED</code> with it, see <a href="#errors">Errors</a>.</p>
 <p><strong>A command waits while its device connects.</strong> A button press that wakes a Remote from standby sends its command
 before the Remote says it is awake. The library ends the standby, the device becomes wanted, and the driver starts to
 connect, but the command would reach the handler before the connection is there. So the library holds a command while
@@ -987,8 +1009,8 @@ error when the device can’t be reached or refused the credentials:</p>
 <tr><th><code>ConnectError</code></th><th>The supervisor</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Unreachable(reason)</code></td><td>tries again after a delay</td></tr>
-<tr><td><code>Unauthorized(reason)</code></td><td>doesn’t try again by itself, only at a wake or <code>retry</code></td></tr>
+<tr><td><code>Unreachable(reason)</code></td><td>reports <code>Unreachable</code> and tries again after a delay</td></tr>
+<tr><td><code>Unauthorized(reason)</code></td><td>reports <code>Unauthorized</code> and doesn’t try again by itself, only at a wake or <code>retry</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -1009,7 +1031,9 @@ error when the device can’t be reached or refused the credentials:</p>
 <p>The function has five seconds to return after <code>released()</code> (<code>Supervisor::release_grace</code>); then it is ended. Once a
 Remote wants the device again, at most 250 milliseconds of it are left: a connection that doesn’t close at once is
 likely dead, and the Remote waits for the next one. A function that has not called <code>connected()</code> yet is ended at once:
-it has no connection to close.</p>
+it has no connection to close. The supervisor waits until a function it ended has stopped, before it reports the
+connection and before it calls the function again: two connect functions of one device never run at a time. A function
+that blocks its thread instead of awaiting holds the supervisor up.</p>
 <p>A command that arrives after the release, as the button press that wakes the Remote, doesn’t reach the released
 connection. It waits for the next one, within the connect wait (see “A command waits while its device connects” above). This holds only for a device with a
 supervisor: a driver without one may keep its connection over a standby.</p>
@@ -1017,7 +1041,8 @@ supervisor: a driver without one may keep its connection over a standby.</p>
 <ul>
 <li><code>Connecting</code> while an attempt runs;</li>
 <li><code>Connected</code> from <code>Link::connected</code> on;</li>
-<li><code>Unreachable</code> after an attempt failed, and while it waits for the next one;</li>
+<li><code>Unreachable</code> after an attempt failed, and while it waits for the next one; <code>Unauthorized</code> after the device refused
+the credentials;</li>
 <li><code>Disconnected</code> after the function closed a connection because no Remote uses the device.</li>
 </ul>
 <p>The device state of the driver is not touched.</p>
@@ -1252,6 +1277,409 @@ expect_wanted(&amp;mut wanted, true).await;
 <p><a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/supervisor.rs"><code>tests/supervisor.rs</code></a>
 tests a supervisor with a connect function that reports to the test over a channel. A short <code>backoff</code> keeps such tests
 fast. Keep the <code>DeviceStore</code> of a test in a directory of its own: <code>DeviceStore::with(ConfigStore::at(path))</code>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="hubs"><a class="header" href="#hubs">Hubs</a></h1>
+<p>The entities of a TV or a receiver are known when the driver is set up. Those of a home automation hub are the devices
+of the user: tens to thousands, known only after the driver has connected to the hub, and changed by the user at any
+time. This chapter shows how to write a driver for such a hub: when it connects, how it gives its entities to the
+library, and what a Remote sees meanwhile.</p>
+<p>The example <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs">hub</a>
+is a whole hub driver with a simulated hub. The types are in the module <code>ucr_integration::hub</code>.</p>
+<h2 id="when-a-driver-is-a-hub"><a class="header" href="#when-a-driver-is-a-hub">When a driver is a hub</a></h2>
+<p>A driver is a hub driver when both are true:</p>
+<ul>
+<li>it learns its entities from the device, after it has connected;</li>
+<li>the list can change while the driver runs.</li>
+</ul>
+<p>A bridge with a fixed set of entities that is stored at the setup is a <a href="#devices-and-their-connections">device</a>, not a hub.</p>
+<p>A hub is a device with three additions:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th>A device</th><th>A hub</th></tr>
+</thead>
+<tbody>
+<tr><td>Wanted</td><td>while an awake Remote is subscribed to one of its entities</td><td>while an awake Remote is connected, also without entities</td></tr>
+<tr><td>Entities</td><td>added one by one with <code>add_entity</code></td><td>given as a list, in one step</td></tr>
+<tr><td>Requests of a Remote for the entities</td><td>answered at once</td><td>wait until the hub is loaded, within a limit</td></tr>
+</tbody>
+</table>
+</div>
+<p>The driver writes no code for the requests of a Remote. There is no handler for <code>get_available_entities</code>,
+<code>get_entity_states</code>, <code>subscribe_events</code> or standby. The driver connects, gives the list, and reports changes.</p>
+<h2 id="adding-a-hub"><a class="header" href="#adding-a-hub">Adding a hub</a></h2>
+<p><code>IntegrationHandle::add_hub</code> adds a hub and returns a <code>HubHandle</code>. A hub has no entities at first. From the example
+<code>hub</code>:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>// No entities yet: they are known once the driver is connected to the hub.
+let hub = handle.add_hub("acme-home").await?;
+
+// Connected while a Remote is awake, tried again while the hub cannot be reached.
+let supervised = hub.clone();
+Supervisor::new(hub.device())
+    .run(move |link| connection(link, supervised.clone(), home.clone(), handles.clone()));
+<span class="boring">}</span></code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Method of <code>HubHandle</code></th><th>What it does</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id()</code></td><td>the id of the hub</td></tr>
+<tr><td><code>device()</code></td><td>the hub as a <code>DeviceHandle</code>: <code>wanted</code>, <code>set_connection</code>, the supervisor, single entities, <code>remove</code></td></tr>
+<tr><td><code>entity_list()</code></td><td>starts a list of entities</td></tr>
+<tr><td><code>set_refresh(refresh)</code></td><td>sets a function that reads the hub again before an answer, see <a href="#a-refresh-on-request">A refresh on request</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Everything in <a href="#devices-and-their-connections">Devices and their connections</a> holds for a hub: the connection states, the supervisor, the
+wait of a command for its device, the order of commands. A driver can have several hubs, and devices next to them.</p>
+<h2 id="the-lifecycle"><a class="header" href="#the-lifecycle">The lifecycle</a></h2>
+<p>A hub is <em>wanted</em> while at least one Remote is connected, authenticated, not in standby, and has not asked the driver to
+disconnect. It needs no entities and no subscription. So after a setup and after a restart the driver connects and
+finds out what the entities are.</p>
+<ol>
+<li>A Remote connects or wakes up. The hub is wanted, and <code>woken</code> fires.</li>
+<li>The supervisor calls the connect function. The driver connects to the hub and calls <code>Link::connected</code>.</li>
+<li>The driver reads all entities of the hub and gives them to <code>EntityList::replace_all</code>. The hub is <em>loaded</em> now.</li>
+<li>The driver reports changes with <code>EntityHandle::update</code>, and new or removed entities with a list.</li>
+<li>The last Remote goes to standby or leaves. The hub is not wanted anymore, and the supervisor releases the
+connection. The hub is not loaded anymore.</li>
+</ol>
+<p>Call <code>Link::connected</code> before the driver reads the entities, not after. A command that woke the Remote
+<a href="#connection-states">waits for the connection</a>, and the list can take a moment.</p>
+<p>From the example <code>hub</code>, the connect function:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>async fn connection(link: Link, hub: HubHandle, home: AcmeHome, handles: Handles) -&gt; Result&lt;(), ConnectError&gt; {
+    home.connect().await?;
+    let mut switched = home.switched.subscribe();
+    // Commands reach the hub from here on.
+    link.connected().await;
+
+    // The full list, at each connection. A request of a Remote for the entities or their
+    // states that arrived meanwhile is answered now.
+    if let Err(error) = load(&amp;hub, &amp;home, &amp;handles).await {
+        warn!(%error, "the outlets are not loaded");
+    }
+
+    loop {
+        tokio::select! {
+            // No Remote is awake anymore.
+            () = link.released() =&gt; {
+                home.disconnect();
+                return Ok(());
+            }
+            change = switched.recv() =&gt; { /* update the entity that changed */ }
+        }
+    }
+}
+<span class="boring">}</span></code></pre>
+<p>A hub is wanted by every awake Remote, also by one that uses none of its entities, and during a setup. The list of
+available entities is needed then.</p>
+<h2 id="the-list-of-entities"><a class="header" href="#the-list-of-entities">The list of entities</a></h2>
+<p><code>HubHandle::entity_list()</code> starts an <code>EntityList</code>. Put each entity with its handler, then give the list. From the
+example <code>hub</code>, shortened:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>async fn load(hub: &amp;HubHandle, home: &amp;AcmeHome, handles: &amp;Handles) -&gt; Result&lt;(), Error&gt; {
+    let mut list = hub.entity_list();
+    let mut listed = HashMap::new();
+    for (id, name, on) in home.read_outlets().await {
+        let state = if on { SwitchState::On } else { SwitchState::Off };
+        let outlet = Switch::entity(id.clone(), name).with_attributes(state);
+        match list.put(outlet, handler(home)) {
+            Ok(handle) =&gt; drop(listed.insert(id, handle)),
+            Err(error) =&gt; warn!(%error, "an outlet is left out"),
+        }
+    }
+    list.replace_all().await?;
+    // The handles of this list: those of outlets that are gone are of no use anymore.
+    *handles.lock().unwrap() = listed;
+    Ok(())
+}
+<span class="boring">}</span></code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Method of <code>EntityList</code></th><th>What it does</th></tr>
+</thead>
+<tbody>
+<tr><td><code>put(entity, handler)</code></td><td>puts an entity with its <code>CommandHandler</code>, and returns its <code>EntityHandle</code></td></tr>
+<tr><td><code>put_media_player(entity, handler)</code></td><td>puts a media player whose handler is also its <code>MediaBrowser</code></td></tr>
+<tr><td><code>put_voice_assistant(entity, handler)</code></td><td>puts a voice assistant with its <code>VoiceHandler</code></td></tr>
+<tr><td><code>len()</code>, <code>is_empty()</code></td><td>how many entities the list has</td></tr>
+<tr><td><code>apply()</code></td><td>gives the list: adds and changes. The other entities of the hub stay</td></tr>
+<tr><td><code>replace_all()</code></td><td>gives the list as the full list: adds, changes, and removes the entities of the hub that are not in it. The hub is loaded</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>put</code> checks the entity as <code>add_entity</code> does. It fails with <code>Error::InvalidEntity</code> for an empty id or a definition the
+kind cannot use, and with <code>Error::DuplicateEntity</code> for an id the list has already. The list is as it was then: log the
+entity, leave it out, and go on. One odd device of 2000 should not cost the other 1999.</p>
+<p><strong>What a list sends.</strong> For each entity, the library compares with what the hub has:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>The entity</th><th>What is sent</th></tr>
+</thead>
+<tbody>
+<tr><td>is new</td><td><code>entity_available</code>, and its attributes to the Remotes that subscribed to its id</td></tr>
+<tr><td>has another definition: name, features, options</td><td><code>entity_available</code></td></tr>
+<tr><td>has attributes that differ</td><td><code>entity_change</code> with those attributes, as an <code>update</code></td></tr>
+<tr><td>is the same</td><td>nothing</td></tr>
+<tr><td>is not in a full list</td><td><code>entity_removed</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>So the same list after each reconnect costs no message. The library takes a list in one step: a Remote sees all of
+its changes or none, and the list counts once toward what waits to be sent to a Remote, however long it is.</p>
+<p>A list fails as a whole, and changes nothing, when one of its ids belongs to an entity of another device or to an
+entity without a device (<code>Error::DuplicateEntity</code>), and when the hub was removed (<code>Error::UnknownDevice</code>).</p>
+<p><strong>An entity keeps its handler.</strong> For an entity that the hub has already, the handler in the list is dropped, and the
+entity keeps the one it was added with. A command that waits for the hub would otherwise lose its handler in the
+middle. So a handler must not own the connection it was created with. It reaches the hub through state it shares with
+the connect function, as in <a href="#the-connection-and-the-commands">The connection and the commands</a>. In the
+example, the handler holds the <code>AcmeHome</code>, which outlives each connection, and answers
+<code>CommandError::ServiceUnavailable</code> while there is no connection.</p>
+<p><strong>Handles.</strong> <code>put</code> returns the handle of the entity, and it works once the list is given. For an entity the hub has
+already, it is one more handle of that entity: the handles of earlier lists stay valid. Until the list is given, an
+<code>update</code> through the new handle of such an entity is ignored, so report after <code>apply</code> or <code>replace_all</code>. As for every
+entity, a handle is of no use after its entity was removed, also when a later list puts an entity with the same id
+again. So take the handles from each list, as the example does with its map.</p>
+<p>An entity with the same id and another entity type is another entity: the old one is removed and the new one added.
+Give an id to one entity only, either with <code>add_entity</code> or with lists.</p>
+<h3 id="while-a-hub-starts-up"><a class="header" href="#while-a-hub-starts-up">While a hub starts up</a></h3>
+<p>A hub that is starting up can give an incomplete list for a while. <code>replace_all</code> would remove the entities that are
+missing, a Remote would show them as unavailable, and a minute later they would come back as new entities. Whether
+the hub is ready is the driver’s to know:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>let list = read(&amp;client).await?;
+if client.is_ready() {
+    list.replace_all().await?;
+} else {
+    // Add and change what is there, remove nothing. The hub is not loaded yet.
+    list.apply().await?;
+}
+<span class="boring">}</span></code></pre>
+<p>Use <code>apply</code> also for a device that appears while the driver is connected, and remove a single entity with
+<code>EntityHandle::remove</code>. Only <code>replace_all</code> tells the library that the hub is loaded: call it once the driver has the
+whole list, at each connection, also when the hub has no devices.</p>
+<h2 id="what-a-remote-sees"><a class="header" href="#what-a-remote-sees">What a Remote sees</a></h2>
+<p>A Remote asks for the entities and for their states on its own: <code>get_entity_states</code> right after it connects and
+right after it wakes up, <code>get_available_entities</code> when the user opens the list of entities or ends a setup. The
+library answers both from what it keeps. For a hub it knows whether that is current.</p>
+<p>A hub is <em>loaded</em> from <code>replace_all</code> until the connection it was read over ends:</p>
+<ul>
+<li>the driver reports a connection other than <code>Connected</code>: the hub is not loaded anymore;</li>
+<li>a hub with a supervisor stops being wanted while it is connected: the hub is not loaded anymore, also when a Remote
+wants it again before the supervisor looked. The supervisor closes that connection and makes a new one.</li>
+</ul>
+<p>While a Remote uses a hub that is not loaded, the answers to the two requests wait for the load. Only the answers
+wait: commands and every other message are handled meanwhile.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>The hub</th><th>The answer</th></tr>
+</thead>
+<tbody>
+<tr><td>is loaded</td><td>at once</td></tr>
+<tr><td>connects, or is connected and not loaded yet</td><td>when the hub is loaded, at most after the refresh wait</td></tr>
+<tr><td>is <code>Unreachable</code> or <code>Unauthorized</code></td><td>at once: its entities are unavailable, and nobody knows when it comes back</td></tr>
+<tr><td>is not wanted, as after <code>disconnect</code></td><td>at once</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>IntegrationBuilder::refresh_wait</code> sets the limit: 5 seconds by default, half of the 10 seconds a Remote waits for the
+answer. Zero turns the wait off. When the time is over, the library answers with what it has, and what the hub brings
+later is sent as events. At most 8 answers of one Remote wait; a further request is answered at once.</p>
+<p>While the entity states of a Remote wait, the library sends that Remote no <code>entity_change</code>: the answer has every
+state, as it is when the answer is sent. No change is lost, and none is sent twice.</p>
+<p><strong>No entities is not an empty list.</strong> While a hub was never loaded and the driver has no entity at all, the answer is
+an error with status 503, not a list without entries: an empty list would tell the Remote that the hub has no devices.
+The Remote asks for the entity states again after a 503, after 2, 5 and 10 seconds and then every 30 seconds. With at
+least one entity, of another hub or added by <code>apply</code>, the answer is the list of what there is, and the rest follows as
+events when the hub is loaded. A hub that was loaded with an empty list has no devices: the answer is an empty list.</p>
+<p>The error names its reason with a text code, see <a href="#error-codes">Error codes</a>.</p>
+<h3 id="the-wake-up-step-by-step"><a class="header" href="#the-wake-up-step-by-step">The wake-up, step by step</a></h3>
+<p>A driver that runs on the Remote is suspended with it. When it goes on, it finds <code>enter_standby</code>, <code>exit_standby</code> and
+<code>get_entity_states</code> in its socket at once, and its connection to the hub is dead.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th>What arrives</th><th>What the library does</th><th>What the driver does</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>enter_standby</code></td><td>the hub is not wanted and not loaded anymore</td><td></td></tr>
+<tr><td>2</td><td><code>exit_standby</code></td><td>the hub is wanted again; sends <code>device_state</code>; asks the Remote for its language</td><td></td></tr>
+<tr><td>3</td><td><code>get_entity_states</code></td><td>keeps the request: the hub is not loaded</td><td></td></tr>
+<tr><td>4</td><td></td><td></td><td>the supervisor releases the old connection and calls the connect function</td></tr>
+<tr><td>5</td><td></td><td>commands for the hub reach their handlers</td><td>connects, calls <code>Link::connected</code></td></tr>
+<tr><td>6</td><td></td><td>takes the list: sends <code>entity_available</code> and <code>entity_removed</code> for what changed; the hub is loaded</td><td>reads the entities, <code>replace_all</code></td></tr>
+<tr><td>7</td><td></td><td>answers <code>get_entity_states</code> with the states of now</td><td></td></tr>
+</tbody>
+</table>
+</div>
+<p>If the hub is slow, step 7 comes first: after the refresh wait the Remote gets the states of before the standby, and
+step 6 sends each change as an <code>entity_change</code>.</p>
+<h2 id="error-codes"><a class="header" href="#error-codes">Error codes</a></h2>
+<p>An error response has a status code, as in HTTP, and a text code that names the reason. Each text code belongs to one
+status code, so a client that does not know a text code acts on the status code. <code>ErrorCode</code> lists them. Three name why
+something is not available, all with status 503:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>ErrorCode</code></th><th>Text code</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>DeviceUnreachable</code></td><td><code>DEVICE_UNREACHABLE</code></td><td>the driver cannot reach the device or hub</td></tr>
+<tr><td><code>DeviceUnauthorized</code></td><td><code>DEVICE_UNAUTHORIZED</code></td><td>the device or hub refused the credentials of the driver</td></tr>
+<tr><td><code>EntitiesLoading</code></td><td><code>ENTITIES_LOADING</code></td><td>the driver is connecting to a hub or reading its entities</td></tr>
+<tr><td><code>ServiceUnavailable</code></td><td><code>SERVICE_UNAVAILABLE</code></td><td>not available, without a finer reason</td></tr>
+</tbody>
+</table>
+</div>
+<p>The library names the reason it knows:</p>
+<ul>
+<li><strong>No entities, and a hub that was never loaded</strong> (<code>get_available_entities</code>, <code>get_entity_states</code>):
+<code>ENTITIES_LOADING</code> while such a hub connects or is read; else <code>DEVICE_UNAUTHORIZED</code> or <code>DEVICE_UNREACHABLE</code> if the
+driver reported the hub so; else <code>SERVICE_UNAVAILABLE</code>.</li>
+<li><strong>A command or a browse request for an entity the driver does not have, while a hub was never loaded:</strong> the same
+code with 503, in place of 404. Right after the start of the driver, the entity of a pressed button is not “not
+found”, it is not loaded yet.</li>
+<li><strong>A handler answers <code>CommandError::ServiceUnavailable</code></strong> for an entity of a device or hub that the driver reported
+as <code>Unreachable</code> or <code>Unauthorized</code>: <code>DEVICE_UNREACHABLE</code> or <code>DEVICE_UNAUTHORIZED</code>. In every other case
+<code>SERVICE_UNAVAILABLE</code>. The message is the one of the handler.</li>
+</ul>
+<p>The driver says which it is through the connection of the hub. The supervisor reports <code>DeviceConnection::Unreachable</code>
+after <code>ConnectError::Unreachable</code> and <code>DeviceConnection::Unauthorized</code> after <code>ConnectError::Unauthorized</code>; a driver
+without a supervisor sets them with <code>set_connection</code>. A handler can also name the reason itself, whatever the
+connection is, for a device behind a hub that is connected: <code>CommandError::DeviceUnreachable(text)</code> and
+<code>CommandError::DeviceUnauthorized(text)</code>. <code>CommandError::code()</code> returns the <code>ErrorCode</code> of an error.</p>
+<h2 id="a-refresh-on-request"><a class="header" href="#a-refresh-on-request">A refresh on request</a></h2>
+<p>Some hubs do not tell the driver about every added or removed device. <code>HubHandle::set_refresh</code> sets a function that the
+library calls before it answers one of the two requests, for a hub that a Remote uses and that is loaded. From the
+example <code>hub</code>:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>let (of, read, kept) = (hub.clone(), home.clone(), handles.clone());
+hub.set_refresh(move |what: RefreshRequest| {
+    let (hub, home, handles) = (of.clone(), read.clone(), kept.clone());
+    async move {
+        if what != RefreshRequest::AvailableEntities {
+            return Ok(());
+        }
+        let loaded = load(&amp;hub, &amp;home, &amp;handles).await;
+        loaded.map_err(|error| RefreshError::new(error.to_string()))
+    }
+})
+.await?;
+<span class="boring">}</span></code></pre>
+<p><code>RefreshRequest</code> tells which request it is for: <code>AvailableEntities</code> or <code>EntityStates</code>. Return at once when there is
+nothing to read. The enum is <code>non_exhaustive</code>, so compare or match with <code>_</code>.</p>
+<ul>
+<li>The answer waits for the function, within the refresh wait. After that the answer is sent, the function goes on, and
+what it changes is sent as events.</li>
+<li>One refresh of a hub runs at a time. A request of the same kind that arrives meanwhile waits for the running one.</li>
+<li>An error or a panic is logged, and the Remote gets the entities the library has. A <code>RefreshError</code> is a text for the
+log.</li>
+<li>The function is not called for a hub that is not loaded. The driver is connecting or reading the list anyway, and
+the library waits for that.</li>
+<li>A refresh is ended when the hub stops being loaded or is removed.</li>
+</ul>
+<p>Most hubs need no refresh function: a hub that pushes every change keeps its entities current.</p>
+<h2 id="the-connected-remotes"><a class="header" href="#the-connected-remotes">The connected Remotes</a></h2>
+<p>A hub that reports changes only for chosen entities has to be told which ones. <code>IntegrationHandle::remotes()</code> returns
+the Remotes that are connected and authenticated, as a value that can be waited on:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>let mut remotes = handle.remotes();
+loop {
+    let list = remotes.get();
+    let awake = list.iter().filter(|remote| remote.awake);
+    let wanted = |id: &amp;str| awake.clone().any(|remote| remote.subscribed.contains(id));
+    // Tell the hub which entities to report.
+    remotes.changed().await?;
+}
+<span class="boring">}</span></code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field of <code>RemoteInfo</code></th><th>What it is</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>identifies the Remote for as long as its connection lasts; the <code>conn</code> of the log</td></tr>
+<tr><td><code>hostname</code></td><td>the host name of the Remote, if it reported one</td></tr>
+<tr><td><code>language</code></td><td>its language, such as <code>de_CH</code>, if it reported one</td></tr>
+<tr><td><code>awake</code></td><td>whether it is not in standby</td></tr>
+<tr><td><code>subscribed</code></td><td>what it subscribed to: <code>Subscribed::Only(ids)</code>, or <code>Subscribed::AllBut(ids)</code>; <code>contains(id)</code> tells for one id</td></tr>
+</tbody>
+</table>
+</div>
+<p>The subscribed ids are those the Remote asked for, also of entities the driver does not have.</p>
+<p>The library still decides what each Remote is sent: report every change the hub tells, whoever is listening. The
+Integration API has no event for a changed language, so the library asks a Remote again each time it wakes up or sends
+<code>connect</code>.</p>
+<h2 id="with-and-without-a-supervisor"><a class="header" href="#with-and-without-a-supervisor">With and without a supervisor</a></h2>
+<p>Use a <code>Supervisor</code> for a hub. It closes the connection when the last Remote goes to standby and makes a new one at the
+wake, and it tells the library, so that the answers after a wake wait for the new list, also in a driver that was
+suspended.</p>
+<p>A driver without a supervisor reports its connection itself. Its hub stays loaded until it reports a connection other
+than <code>Connected</code>. A driver that keeps its connection while no Remote is awake keeps its entities current, and its
+answers after a wake come at once. A driver that closes the connection reports <code>Disconnected</code> when
+<a href="#when-to-connect"><code>Wanted::released</code></a> fires; if it was suspended with the Remote, the first answer after the
+wake can still be an old one, and the changes follow as events.</p>
+<p>End every task that a connect function started when the function ends. A task that outlives its connection and gives
+a full list later would make the hub count as loaded with old entities.</p>
+<h2 id="limits-and-numbers"><a class="header" href="#limits-and-numbers">Limits and numbers</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Limit</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td>The wait of an answer for its hubs</td><td>5 s, <code>IntegrationBuilder::refresh_wait</code></td></tr>
+<tr><td>Answers of one Remote that wait</td><td>8</td></tr>
+<tr><td>Refreshes of one hub</td><td>one at a time, one more waiting per kind of request</td></tr>
+<tr><td>Entities in a list</td><td>no limit: the list is one step, and the step grows with the list</td></tr>
+</tbody>
+</table>
+</div>
+<p>A list of 2000 switches with three connected Remotes, measured with the Remote simulator on an ARM laptop
+of 2021 (the test <code>a_list_of_two_thousand_entities_is_one_step_for_every_remote</code> of <code>tests/hubs.rs</code> prints the
+numbers; a Remote is slower):</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th>Debug build</th><th>Release build</th></tr>
+</thead>
+<tbody>
+<tr><td><code>replace_all</code> of 2000 new entities</td><td>28 ms</td><td>6.5 ms</td></tr>
+<tr><td>until two Remotes have read their 6000 events</td><td>120 ms</td><td>28 to 44 ms</td></tr>
+<tr><td><code>replace_all</code> of the same list again, which sends nothing</td><td>8 to 11 ms</td><td>2 to 12 ms</td></tr>
+<tr><td><code>get_entity_states</code> with 2000 states</td><td>14 ms</td><td>2.5 ms</td></tr>
+</tbody>
+</table>
+</div>
+<p>The first load of a hub sends one <code>entity_available</code> per entity to each Remote that knows the event. That happens
+once per start of the driver. After it, a list sends only what changed.</p>
+<p>While a Remote reads a large list, later changes for it queue behind the list. A Remote that has not read the list
+after 256 further steps with messages for it is disconnected, as any Remote that does not read.</p>
+<h2 id="testing-2"><a class="header" href="#testing-2">Testing</a></h2>
+<p>A hub is tested with the test client of <a href="#the-test-client">Testing a driver</a>, without a Remote and without
+the hub. A connected test client makes the hub wanted; <code>enter_standby</code> and <code>exit_standby</code> release and wake it. From
+<a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/tests/hubs.rs"><code>tests/hubs.rs</code></a>:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>let mut remote = TestRemote::connect(driver.addr).await.unwrap();
+// The request arrives before the hub is read, and is answered after.
+let response = remote.request("get_available_entities", None).await.unwrap();
+assert_eq!(ids(&amp;response), ["lamp.hall", "lamp.kitchen"]);
+<span class="boring">}</span></code></pre>
+<p>A short <code>refresh_wait</code> keeps a test of the limit fast. The test client answers the requests of the driver only while
+the test waits for a message, so send one more request before a test relies on what the Remote told about itself.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="media-players"><a class="header" href="#media-players">Media players</a></h1>
 <p>A media player is a device that plays audio or video: a receiver, a TV, a streaming box, a speaker. It has more
@@ -1568,7 +1996,7 @@ return stable ids.</p>
 keeps answering other requests and commands meanwhile. It runs at most 16 browse and search requests at a time, and
 answers more with 503. A call that takes longer than the command timeout (10 seconds unless
 <code>IntegrationBuilder::command_timeout</code> sets another) is dropped and answered with 408. A panic is answered with 500.</p>
-<h2 id="testing-2"><a class="header" href="#testing-2">Testing</a></h2>
+<h2 id="testing-3"><a class="header" href="#testing-3">Testing</a></h2>
 <p><code>BrowseRequest::new()</code>, <code>SearchRequest::new(query)</code> and <code>Paging::new(page, limit)</code> build requests outside the library,
 so a unit test calls the browser directly. Their fields can be changed:</p>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
@@ -3089,12 +3517,33 @@ jitter and the stable uptime.</li>
 </ul>
 <p>See the examples <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/device.rs">device</a> and
 <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/supervisor.rs">supervisor</a>.</p>
+<h2 id="hubs-give-the-list-the-library-answers"><a class="header" href="#hubs-give-the-list-the-library-answers">Hubs: give the list, the library answers</a></h2>
+<p><strong>Before:</strong> a driver for a hub kept the available entities itself. It handled <code>get_available_entities</code> and
+<code>get_entity_states</code>, asked the hub when a Remote asked, moved entities between two pools when a Remote subscribed, and
+worked out what was new, changed and gone after each reconnect.</p>
+<p><strong>Now:</strong> add the hub with <code>IntegrationHandle::add_hub</code>. It is wanted while a Remote is connected and awake, also
+before it has entities, so the driver connects without waiting for a subscription. At each connection, read all
+entities of the hub, put them into an <code>EntityList</code> and call <code>replace_all</code>: the library adds, changes and removes what
+differs, and sends only that. There is no handler for the two requests: the library answers them, and while the hub is
+not loaded yet, as after a wake, the answer waits for the list, at most 5 seconds
+(<code>IntegrationBuilder::refresh_wait</code>).</p>
+<ul>
+<li>A driver that has no entities because its hub was never loaded answers with status 503 and a reason, not with an
+empty list.</li>
+<li>A hub that does not tell about new devices gets a refresh function (<code>HubHandle::set_refresh</code>), which the library
+calls before it answers.</li>
+<li><code>IntegrationHandle::remotes()</code> tells which entities each Remote subscribed to, for a hub that has to be told what to
+report, and the language of each Remote.</li>
+<li>A command handler reaches the hub through state it shares with the connect function: an entity that a list puts
+again keeps the handler it was added with.</li>
+</ul>
+<p>See <a href="#hubs">Hubs</a> and the example <a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs">hub</a>.</p>
 <h2 id="device-state-the-drivers-not-a-devices"><a class="header" href="#device-state-the-drivers-not-a-devices">Device state: the driver’s, not a device’s</a></h2>
 <p><strong>Before:</strong> the driver set <code>device_state</code> from the connection to its device: <code>CONNECTING</code>, <code>CONNECTED</code>, <code>ERROR</code>.</p>
 <p><strong>Now:</strong> the device state is that of the driver as a whole. It is <code>Connected</code> from the start, and changes only with
 <code>IntegrationHandle::set_device_state</code>. Set <code>Error</code> or <code>Disconnected</code> only when the driver cannot work at all: a Remote
 may stop talking to it. The connection of a device goes to <code>DeviceHandle::set_connection</code> instead: while a device is
-unreachable, and while it connects again after that, its entities show as unavailable
+unreachable or refused the credentials, and while it connects again after that, its entities show as unavailable
 (<a href="https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/docs/adr/0010-the-device-state-is-the-drivers-not-a-devices.md">ADR 0010</a>).</p>
 <p><code>Connecting</code> is optional, and it keeps the states of the entities when the device was connected or disconnected
 before: entities don’t show as unavailable each time a Remote wakes up or subscribes. <code>Supervisor</code> always reports

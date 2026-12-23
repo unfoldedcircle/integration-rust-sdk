@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3fd35c19.js";
+            window.path_to_searchindex_js = "searchindex-0cacedf1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-ef63b970.js"></script>
+        <script src="toc-b16f0682.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -399,11 +399,21 @@ text:</p>
 <tr><td><code>Timeout</code></td><td>408</td><td>the device did not answer in time</td></tr>
 <tr><td><code>Conflict(text)</code></td><td>409</td><td>the command conflicts with one that is running</td></tr>
 <tr><td><code>NotImplemented(text)</code></td><td>501</td><td>the entity does not support the command</td></tr>
-<tr><td><code>ServiceUnavailable(text)</code></td><td>503</td><td>the device cannot be reached at the moment</td></tr>
+<tr><td><code>ServiceUnavailable(text)</code></td><td>503</td><td>the command cannot be carried out at the moment</td></tr>
+<tr><td><code>DeviceUnreachable(text)</code></td><td>503</td><td>the device behind the entity cannot be reached</td></tr>
+<tr><td><code>DeviceUnauthorized(text)</code></td><td>503</td><td>the device behind the entity refused the credentials of the driver</td></tr>
 <tr><td><code>Failed(text)</code></td><td>500</td><td>the command failed for another reason</td></tr>
 </tbody>
 </table>
 </div>
+<p>Next to the status code, the response has a text code that names the reason, such as <code>SERVICE_UNAVAILABLE</code>.
+<code>CommandError::code()</code> returns it as an <code>ErrorCode</code>, and <code>ErrorCode::status()</code> the status code it belongs to. A client
+that does not know a text code acts on the status code.</p>
+<p><code>ServiceUnavailable</code> is the generic answer. When the entity belongs to a <a href="devices.html">device</a> that the driver reported
+as <code>Unreachable</code> or <code>Unauthorized</code>, the library sends the code of that connection with it: <code>DEVICE_UNREACHABLE</code> or
+<code>DEVICE_UNAUTHORIZED</code>. So a handler that answers “no connection” needs no more to tell the reason. Use
+<code>DeviceUnreachable</code> and <code>DeviceUnauthorized</code> to name the reason yourself, for a device behind a bridge that is
+connected for example. <a href="hubs.html#error-codes">Hubs</a> has the whole list.</p>
 <p>A panic in a handler is caught: the Remote gets a 500, and the next command runs. This needs unwinding; with
 <code>panic = "abort"</code> the driver ends instead.</p>
 <h3 id="order-and-timeout"><a class="header" href="#order-and-timeout">Order and timeout</a></h3>
@@ -489,13 +499,15 @@ match command {
 <tr><th>Method</th><th>What it does</th></tr>
 </thead>
 <tbody>
-<tr><td><code>EntityHandle::redefine(entity)</code></td><td>replaces the definition, for example after the device got new features; the attributes and the subscriptions stay</td></tr>
+<tr><td><code>EntityHandle::redefine(entity)</code></td><td>replaces the definition, for example after the device got new features; the attributes and the subscriptions stay. The definition the entity has already sends nothing</td></tr>
 <tr><td><code>EntityHandle::remove()</code></td><td>removes the entity; removing it again does nothing</td></tr>
 <tr><td><code>DeviceHandle::remove()</code></td><td>removes the device and all its entities</td></tr>
 </tbody>
 </table>
 </div>
 <p>Remotes that support it are told. Others see a new definition when they request the available entities again.</p>
+<p>A driver whose entities come from a hub gives them as a list instead, in one step: <code>EntityList</code> adds, changes and
+removes what differs from the list, see <a href="hubs.html#the-list-of-entities">Hubs</a>.</p>
 <p><code>redefine</code> takes an entity with the same id, or fails with <code>Error::InvalidEntity</code>; attributes set on it are not
 applied. After <code>remove</code>, a command that is running finishes, and the commands waiting behind it are answered as not
 found. An entity the user configured stays configured in the Remote and is shown as unavailable.</p>
