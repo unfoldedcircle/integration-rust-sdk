@@ -297,8 +297,9 @@ are more pages. The library sends at most `limit` items and leaves out the rest 
 The library sends an item in the shape the Integration API defines, and logs a warning for each item it changes or
 leaves out:
 
-- An item without a title, or with an id over 255 characters, is not sent. If it is the browsed item itself, the
-  request fails with 500.
+- An item without a title, or with an id over 2048 characters, is not sent. If it is the browsed item itself, the
+  request fails with 500. For a Remote with firmware 2.15.0 or older the limit of the id is 255 characters: it would
+  refuse the whole answer. Keep the ids short if the driver should show all items there.
 - A title, subtitle, artist or album over 255 characters is cut to 255. A class or type over 255 characters, or a
   thumbnail over 32768, is not sent.
 - Only the browsed item has children: the children of a child and of search results are not sent.
