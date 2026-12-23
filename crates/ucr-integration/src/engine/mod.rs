@@ -551,6 +551,7 @@ pub(crate) async fn run(
                     req_id,
                     entity_id,
                     query,
+                    max_id,
                 } => {
                     let refused = match (browsers.get(&entity_id), sender.upgrade()) {
                         (Some(_), Some(_)) if browsing >= MAX_BROWSING => {
@@ -560,7 +561,15 @@ pub(crate) async fn run(
                         }
                         (Some(browser), Some(engine)) => {
                             browsing += 1;
-                            media::spawn(browser, query, conn, req_id, command_timeout, engine);
+                            media::spawn(
+                                browser,
+                                query,
+                                max_id,
+                                conn,
+                                req_id,
+                                command_timeout,
+                                engine,
+                            );
                             None
                         }
                         // The entity was removed in this very moment.

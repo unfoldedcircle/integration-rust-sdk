@@ -66,6 +66,12 @@ impl MediaBrowser for Player {
                 Ok(BrowseResult::new(MediaItem::new("wait", "Waited")))
             }
             Some("panic") => panic!("the browser panics"),
+            Some("long") => {
+                let items = [255, 465].map(|length| MediaItem::new("i".repeat(length), "Track"));
+                Ok(BrowseResult::new(
+                    MediaItem::new("long", "Long ids").items(items),
+                ))
+            }
             Some(id) => Err(CommandError::NotFound(format!("no media {id}"))),
         }
     }
@@ -205,6 +211,34 @@ async fn a_remote_browses_and_searches_the_media() {
         .collect();
     assert_eq!(titles, ["Kind of Blue", "Blue Train"]);
     assert_eq!(response["msg_data"]["pagination"]["count"], 2);
+}
+
+#[tokio::test]
+async fn an_older_remote_gets_no_items_with_a_long_id() {
+    let (driver, _) = driver_with_player(Duration::from_secs(10)).await;
+    for (api, expected) in [("0.62.1", vec![255, 465]), ("0.62.0", vec![255])] {
+        let mut remote = TestRemote::builder(driver.addr)
+            .api_version(api)
+            .connect()
+            .await
+            .unwrap();
+        // The driver has the version once a second request is answered.
+        for _ in 0..2 {
+            remote.request("get_driver_version", None).await.unwrap();
+        }
+
+        let response = remote
+            .request("browse_media", browse(json!({ "media_id": "long" })))
+            .await
+            .unwrap();
+        assert_eq!(response["code"], 200);
+        let items = response["msg_data"]["media"]["items"].as_array().unwrap();
+        let lengths: Vec<_> = items
+            .iter()
+            .map(|item| item["media_id"].as_str().unwrap().len())
+            .collect();
+        assert_eq!(lengths, expected, "API version {api}");
+    }
 }
 
 #[tokio::test]

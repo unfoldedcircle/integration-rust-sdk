@@ -309,6 +309,9 @@ _Changes in the next release_
 
 ### Changed
 
+- A media item can have an id with up to 2048 characters instead of 255. Remote firmware 2.15.0 and older would refuse
+  the whole answer because of a single longer id, so such a Remote still gets only the items with an id of up to 255
+  characters; the others are left out with a warning, as before.
 - `ucr-integration-testing`: `RemoteSimulator` is now `TestRemote`, `RemoteSimulatorBuilder` is `TestRemoteBuilder` and
   `SimulatorError` is `TestRemoteError`. It is a scripted test client in the Remote's place, not the Core Simulator,
   and does not reproduce the Remote's timing. The old names stay as deprecated aliases for a release (#182).

@@ -23,7 +23,7 @@ use super::position;
 use crate::auth::token_matches;
 use crate::device::DeviceConnection;
 use crate::entity::{CommandError, ReleaseReason, STATE, UNAVAILABLE, UNKNOWN};
-use crate::media::{MediaAnswer, MediaQuery, WireBrowse, WireSearch};
+use crate::media::{self, MediaAnswer, MediaQuery, WireBrowse, WireSearch};
 use crate::protocol::entity::{self as wire, EntityDef, EntityState};
 use crate::protocol::voice::{Announced, VoiceFrame, VoiceStart};
 use crate::protocol::{Incoming, ParseError, outgoing};
@@ -186,6 +186,8 @@ pub(crate) enum Effect {
         req_id: u32,
         entity_id: String,
         query: MediaQuery,
+        /// The most characters of the id of a media item that the Remote takes.
+        max_id: usize,
     },
     /// Start the voice handler of an entity for a session.
     StartVoice { session: u64, info: VoiceStartInfo },
@@ -936,6 +938,18 @@ impl Core {
             Duration::ZERO
         } else {
             SETUP_PAGE_DELAY
+        }
+    }
+
+    /// The most characters of the id of a media item that a Remote takes: more from Core-API
+    /// 0.62.1 on. A Remote that did not report its version counts as older.
+    fn max_media_id(&self, conn: ConnId) -> usize {
+        let session = self.sessions.get(&conn);
+        let api = session.and_then(|session| session.remote.api_version.as_deref());
+        if release_at_least(api, [0, 62, 1]) {
+            media::MAX_ID
+        } else {
+            media::MAX_ID_OLD_REMOTE
         }
     }
 
@@ -1781,6 +1795,7 @@ impl Core {
                     req_id: id,
                     entity_id,
                     query,
+                    max_id: self.max_media_id(conn),
                 });
             }
             Ok(_) | Err(_) => {
@@ -2223,6 +2238,7 @@ mod tests {
                     req_id,
                     entity_id,
                     query,
+                    ..
                 } => json!({
                     "browse": entity_id,
                     "from": conn,
@@ -5129,6 +5145,31 @@ mod tests {
         };
         assert_eq!(search.query, "miles");
         assert_eq!(search.paging, Paging { page: 2, limit: 5 });
+    }
+
+    #[test]
+    fn the_length_of_a_media_id_depends_on_the_api_version_of_the_remote() {
+        for (api, expected) in [
+            (Some("0.62.1"), 2048),
+            (Some("0.63.0"), 2048),
+            (Some("0.62.0"), 255),
+            (None, 255),
+        ] {
+            let mut core = core_with_media();
+            if let Some(api) = api {
+                core.handle(response(1, 1, "version", json!({ "api": api })));
+            }
+            for (msg, data) in [
+                ("browse_media", json!({ "entity_id": "mp" })),
+                ("search_media", json!({ "entity_id": "mp", "query": "x" })),
+            ] {
+                let effects = core.handle(request(1, 4, msg, Some(data)));
+                let Effect::Browse { max_id, .. } = &effects[0] else {
+                    panic!("a browse effect");
+                };
+                assert_eq!(*max_id, expected, "{msg} {api:?}");
+            }
+        }
     }
 
     #[test]
