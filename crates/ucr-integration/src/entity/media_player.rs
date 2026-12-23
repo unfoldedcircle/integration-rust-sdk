@@ -460,6 +460,54 @@ impl MediaPlayerUpdate {
         self.clear(&[Attribute::MediaDuration])
     }
 
+    /// Clears the volume, such as for a player that does not report it at the moment.
+    #[must_use]
+    pub fn clear_volume(self) -> Self {
+        self.clear(&[Attribute::Volume])
+    }
+
+    /// Clears whether the player is muted.
+    #[must_use]
+    pub fn clear_muted(self) -> Self {
+        self.clear(&[Attribute::Muted])
+    }
+
+    /// Clears the repeat mode.
+    #[must_use]
+    pub fn clear_repeat(self) -> Self {
+        self.clear(&[Attribute::Repeat])
+    }
+
+    /// Clears whether the player shuffles.
+    #[must_use]
+    pub fn clear_shuffle(self) -> Self {
+        self.clear(&[Attribute::Shuffle])
+    }
+
+    /// Clears the source.
+    #[must_use]
+    pub fn clear_source(self) -> Self {
+        self.clear(&[Attribute::Source])
+    }
+
+    /// Clears the list of sources.
+    #[must_use]
+    pub fn clear_source_list(self) -> Self {
+        self.clear(&[Attribute::SourceList])
+    }
+
+    /// Clears the sound mode.
+    #[must_use]
+    pub fn clear_sound_mode(self) -> Self {
+        self.clear(&[Attribute::SoundMode])
+    }
+
+    /// Clears the list of sound modes.
+    #[must_use]
+    pub fn clear_sound_mode_list(self) -> Self {
+        self.clear(&[Attribute::SoundModeList])
+    }
+
     /// Sets the state.
     #[must_use]
     pub fn state(self, state: MediaPlayerState) -> Self {
@@ -1242,6 +1290,22 @@ mod tests {
                 "media_playlist": null, "media_id": null, "media_type": null,
                 "media_image_url": null, "media_image_url_small": null,
                 "media_image_url_medium": null, "media_image_url_large": null
+            })
+        );
+        let withdrawn = MediaPlayerUpdate::new()
+            .clear_volume()
+            .clear_muted()
+            .clear_repeat()
+            .clear_shuffle()
+            .clear_source()
+            .clear_source_list()
+            .clear_sound_mode()
+            .clear_sound_mode_list();
+        assert_eq!(
+            attributes(withdrawn),
+            json!({
+                "volume": null, "muted": null, "repeat": null, "shuffle": null,
+                "source": null, "source_list": null, "sound_mode": null, "sound_mode_list": null
             })
         );
     }

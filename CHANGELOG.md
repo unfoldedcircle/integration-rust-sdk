@@ -11,6 +11,14 @@ _Changes in the next release_
 
 ### Added
 
+- Typed updates can withdraw an attribute that the device no longer gives: the update sends `null`, and the Remote no
+  longer shows a value. `LightUpdate::no_brightness`, `no_color` (hue and saturation) and `no_color_temperature`;
+  `CoverUpdate::no_position`; `ClimateUpdate::no_current_temperature` and `no_target_temperature`;
+  `SelectUpdate::no_current_option` and `no_options`; `MediaPlayerUpdate::clear_volume`, `clear_muted`,
+  `clear_repeat`, `clear_shuffle`, `clear_source`, `clear_source_list`, `clear_sound_mode` and
+  `clear_sound_mode_list`. Before, a typed update could only set them, and the last value stayed (#223).
+- `CoverUpdate::tilt_position(percent)` and `no_tilt_position()` report the tilt position of a cover, 0 to 100. The
+  Integration API marks tilt as planned: a Remote may not show it yet, and there is no tilt feature or command (#223).
 - `VoiceSession::timeout()`: the time limit of a voice session, the `timeout` of `voice_start` or 30 seconds. A driver
   passes it on to its assistant, so that a run there ends with the session (#222).
 - The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any

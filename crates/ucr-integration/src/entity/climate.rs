@@ -165,8 +165,9 @@ impl HvacMode {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClimateUpdate {
     state: Option<&'static str>,
-    current_temperature: Option<f64>,
-    target_temperature: Option<f64>,
+    // `Some(None)` withdraws the attribute.
+    current_temperature: Option<Option<f64>>,
+    target_temperature: Option<Option<f64>>,
 }
 
 impl ClimateUpdate {
@@ -199,14 +200,29 @@ impl ClimateUpdate {
     /// Sets the measured temperature.
     #[must_use]
     pub fn current_temperature(mut self, temperature: f64) -> Self {
-        self.current_temperature = Some(temperature);
+        self.current_temperature = Some(Some(temperature));
         self
     }
 
     /// Sets the target temperature.
     #[must_use]
     pub fn target_temperature(mut self, temperature: f64) -> Self {
-        self.target_temperature = Some(temperature);
+        self.target_temperature = Some(Some(temperature));
+        self
+    }
+
+    /// Withdraws the current temperature: the Remote no longer shows one, such as while the
+    /// device does not measure it.
+    #[must_use]
+    pub fn no_current_temperature(mut self) -> Self {
+        self.current_temperature = Some(None);
+        self
+    }
+
+    /// Withdraws the target temperature, such as for a mode without one.
+    #[must_use]
+    pub fn no_target_temperature(mut self) -> Self {
+        self.target_temperature = Some(None);
         self
     }
 }
@@ -301,18 +317,25 @@ impl EntityKind for Climate {
         if let Some(state) = update.state {
             attributes.insert(STATE.to_owned(), state.into());
         }
-        if let Some(temperature) = update.current_temperature {
-            let attribute = uc_api::ClimateAttribute::CurrentTemperature.as_ref();
-            if let Some(value) = rules::attribute_number(attribute, temperature) {
+        let mut temperature = |attribute: uc_api::ClimateAttribute, value: Option<Option<f64>>| {
+            let attribute = attribute.as_ref();
+            let value = match value {
+                None => None,
+                Some(None) => Some(Value::Null),
+                Some(Some(number)) => rules::attribute_number(attribute, number),
+            };
+            if let Some(value) = value {
                 attributes.insert(attribute.to_owned(), value);
             }
-        }
-        if let Some(temperature) = update.target_temperature {
-            let attribute = uc_api::ClimateAttribute::TargetTemperature.as_ref();
-            if let Some(value) = rules::attribute_number(attribute, temperature) {
-                attributes.insert(attribute.to_owned(), value);
-            }
-        }
+        };
+        temperature(
+            uc_api::ClimateAttribute::CurrentTemperature,
+            update.current_temperature,
+        );
+        temperature(
+            uc_api::ClimateAttribute::TargetTemperature,
+            update.target_temperature,
+        );
         attributes
     }
 }
@@ -368,6 +391,14 @@ mod tests {
                     .target_temperature(21.0)
             ),
             json!({ "state": "HEAT_COOL", "current_temperature": 20.5, "target_temperature": 21.0 })
+        );
+        assert_eq!(
+            attributes(
+                ClimateUpdate::new()
+                    .no_current_temperature()
+                    .no_target_temperature()
+            ),
+            json!({ "current_temperature": null, "target_temperature": null })
         );
         for mode in HvacMode::ALL {
             assert_eq!(attributes(mode.into()), json!({ "state": mode.name() }));

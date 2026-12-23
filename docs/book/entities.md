@@ -133,6 +133,20 @@ removed is ignored.
 
 Report what the device confirms, not what was commanded: the Remote shows what the entity reports.
 
+An attribute that is not set in an update keeps its value. When the device no longer gives one, such as the brightness
+of a light that is off, withdraw it: the update sends `null`, and the Remote no longer shows a value.
+
+| Update | Withdraws |
+| --- | --- |
+| `LightUpdate` | `no_brightness()`, `no_color()` (hue and saturation), `no_color_temperature()` |
+| `CoverUpdate` | `no_position()`, `no_tilt_position()` |
+| `ClimateUpdate` | `no_current_temperature()`, `no_target_temperature()` |
+| `SelectUpdate` | `no_current_option()`, `no_options()` |
+| `SensorUpdate`, `NumberUpdate` | `no_value()` |
+| `MediaPlayerUpdate` | the `clear_` methods, see [Clearing attributes](media-players.md#clearing-attributes) |
+
+A value set after the withdrawal in the same update is kept.
+
 The position of a media player has rules of its own: see the documentation of `MediaPlayerUpdate::position` and
 [Media position](porting.md#media-position-report-jumps-not-seconds) in the porting guide.
 
@@ -403,6 +417,9 @@ knows is offered every entity.
 | `VoiceAssistant` | `VoiceAssistant::entity(id, name)` | none, added with a `VoiceHandler` | `VoiceAssistantUpdate` |
 | `Webview` | `Webview::entity(id, name, url)` | none, use `NoCommands` | `WebviewUpdate` |
 | `Raw` | `Raw::entity(type, id, name)` | `RawCommand` | `RawUpdate` |
+
+A cover reports its tilt position with `CoverUpdate::tilt_position`. The Integration API marks tilt as planned: a
+Remote may not show it yet, and there is no tilt feature or command.
 
 ## Testing
 
