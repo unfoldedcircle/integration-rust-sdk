@@ -15,6 +15,7 @@ mod engine;
 pub mod entity;
 mod env;
 mod error;
+pub mod hub;
 pub mod i18n;
 mod integration;
 #[cfg(feature = "logging")]
@@ -24,6 +25,7 @@ mod mdns;
 pub mod media;
 mod metadata;
 mod protocol;
+mod remotes;
 pub mod setup;
 mod state;
 #[cfg(test)]
@@ -36,9 +38,10 @@ mod transport;
 pub mod voice;
 
 pub use device::{DeviceConnection, DeviceHandle, Wanted};
-pub use error::Error;
+pub use error::{Error, ErrorCode};
 pub use integration::{Integration, IntegrationBuilder, IntegrationHandle, ShutdownSignal};
 pub use metadata::{Developer, DriverMetadata};
+pub use remotes::{RemoteId, RemoteInfo, Remotes, Subscribed};
 pub use state::{DeviceState, MessageTracing};
 pub use text::Text;
 #[cfg(feature = "tls")]

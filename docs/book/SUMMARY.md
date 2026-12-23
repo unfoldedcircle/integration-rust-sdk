@@ -5,6 +5,7 @@
 - [Quick start](quick-start.md)
 - [Entities](entities.md)
 - [Devices and their connections](devices.md)
+  - [Hubs](hubs.md)
 - [Media players](media-players.md)
   - [Artwork](artwork.md)
 - [Voice assistants](voice.md)

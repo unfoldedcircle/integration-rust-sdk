@@ -780,3 +780,50 @@ async fn a_wake_cuts_the_grace_of_a_close_that_hangs() {
     assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 }
+
+/// A function that does not return after its release is ended. The supervisor waits until it
+/// has stopped, so that nothing of it runs beside the next one, or sends anything after the
+/// supervisor reported the end of its connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_function_that_was_ended_has_stopped_before_the_next_one_starts() {
+    /// Counts a function as running until it is dropped.
+    struct Running(Arc<AtomicUsize>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    let (driver, tv) = driver().await;
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let (count, seen) = (running.clone(), most.clone());
+    Supervisor::new(&tv)
+        .release_grace(Duration::from_millis(10))
+        .run(move |link| {
+            let (running, most, report) = (count.clone(), seen.clone(), report.clone());
+            async move {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                let _running = Running(running);
+                link.connected().await;
+                report.send("connected").unwrap();
+                // It ignores its release, and is busy when it is ended.
+                loop {
+                    std::thread::sleep(Duration::from_millis(3));
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+
+    let mut remote = remote(&driver).await;
+    for _ in 0..8 {
+        assert_eq!(next(&mut reports).await, "connected");
+        remote.send_event("enter_standby", None).await.unwrap();
+        remote.send_event("exit_standby", None).await.unwrap();
+    }
+    assert_eq!(next(&mut reports).await, "connected");
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+}

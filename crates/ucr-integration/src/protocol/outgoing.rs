@@ -14,7 +14,7 @@ use uc_api::ws::{EventCategory, WsMessage, WsResponse, WsResultMsgData};
 
 use super::entity::{EntityDef, EntityRemoved, EntityState};
 use crate::media::MediaAnswer;
-use crate::{DeviceState, DriverMetadata, INTEGRATION_API_VERSION};
+use crate::{DeviceState, DriverMetadata, ErrorCode, INTEGRATION_API_VERSION};
 
 // Not part of the `uc_api` name enums.
 const AUTHENTICATION: &str = "authentication";
@@ -63,9 +63,10 @@ pub(crate) fn authentication_failed(req_id: u32) -> WsMessage {
     }
 }
 
-/// An error response to a request.
-pub(crate) fn error(req_id: u32, status: u16, code: &str, message: &str) -> WsMessage {
-    WsResponse::error(req_id, status, WsResultMsgData::new(code, message)).into()
+/// An error response to a request, with the status code of its text code.
+pub(crate) fn error(req_id: u32, code: ErrorCode, message: &str) -> WsMessage {
+    let data = WsResultMsgData::new(code.as_str(), message);
+    WsResponse::error(req_id, code.status(), data).into()
 }
 
 pub(crate) fn driver_version(req_id: u32, metadata: &DriverMetadata) -> WsMessage {
@@ -252,7 +253,7 @@ mod tests {
     #[test]
     fn error_result() {
         assert_eq!(
-            value(&error(124, 400, "BAD_REQUEST", "missing field: msg")),
+            value(&error(124, ErrorCode::BadRequest, "missing field: msg")),
             json!({
                 "kind": "resp",
                 "req_id": 124,
@@ -261,6 +262,10 @@ mod tests {
                 "msg_data": { "code": "BAD_REQUEST", "message": "missing field: msg" }
             })
         );
+        // The status code is the one of the text code.
+        let unreachable = value(&error(7, ErrorCode::DeviceUnreachable, "no answer"));
+        assert_eq!(unreachable["code"], 503);
+        assert_eq!(unreachable["msg_data"]["code"], "DEVICE_UNREACHABLE");
     }
 
     #[test]

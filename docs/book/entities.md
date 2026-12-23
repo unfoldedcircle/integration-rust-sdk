@@ -231,8 +231,20 @@ text:
 | `Timeout` | 408 | the device did not answer in time |
 | `Conflict(text)` | 409 | the command conflicts with one that is running |
 | `NotImplemented(text)` | 501 | the entity does not support the command |
-| `ServiceUnavailable(text)` | 503 | the device cannot be reached at the moment |
+| `ServiceUnavailable(text)` | 503 | the command cannot be carried out at the moment |
+| `DeviceUnreachable(text)` | 503 | the device behind the entity cannot be reached |
+| `DeviceUnauthorized(text)` | 503 | the device behind the entity refused the credentials of the driver |
 | `Failed(text)` | 500 | the command failed for another reason |
+
+Next to the status code, the response has a text code that names the reason, such as `SERVICE_UNAVAILABLE`.
+`CommandError::code()` returns it as an `ErrorCode`, and `ErrorCode::status()` the status code it belongs to. A client
+that does not know a text code acts on the status code.
+
+`ServiceUnavailable` is the generic answer. When the entity belongs to a [device](devices.md) that the driver reported
+as `Unreachable` or `Unauthorized`, the library sends the code of that connection with it: `DEVICE_UNREACHABLE` or
+`DEVICE_UNAUTHORIZED`. So a handler that answers "no connection" needs no more to tell the reason. Use
+`DeviceUnreachable` and `DeviceUnauthorized` to name the reason yourself, for a device behind a bridge that is
+connected for example. [Hubs](hubs.md#error-codes) has the whole list.
 
 A panic in a handler is caught: the Remote gets a 500, and the next command runs. This needs unwinding; with
 `panic = "abort"` the driver ends instead.
@@ -321,11 +333,14 @@ The example `long_command` sends a held command until its release, for a remote 
 
 | Method | What it does |
 | --- | --- |
-| `EntityHandle::redefine(entity)` | replaces the definition, for example after the device got new features; the attributes and the subscriptions stay |
+| `EntityHandle::redefine(entity)` | replaces the definition, for example after the device got new features; the attributes and the subscriptions stay. The definition the entity has already sends nothing |
 | `EntityHandle::remove()` | removes the entity; removing it again does nothing |
 | `DeviceHandle::remove()` | removes the device and all its entities |
 
 Remotes that support it are told. Others see a new definition when they request the available entities again.
+
+A driver whose entities come from a hub gives them as a list instead, in one step: `EntityList` adds, changes and
+removes what differs from the list, see [Hubs](hubs.md#the-list-of-entities).
 
 `redefine` takes an entity with the same id, or fails with `Error::InvalidEntity`; attributes set on it are not
 applied. After `remove`, a command that is running finishes, and the commands waiting behind it are answered as not

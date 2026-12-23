@@ -14,6 +14,8 @@ The examples:
   a device reached over WebSocket, kept connected by a supervisor.
 - [devices](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/devices.rs):
   several devices from a `DeviceStore`, which the setup fills.
+- [hub](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs):
+  a hub, whose entities are known only after the driver has connected. See [Hubs](hubs.md).
 
 ## What a device is
 
@@ -72,7 +74,8 @@ fails with `Error::UnknownDevice`, and `set_connection` does nothing.
 
 A device is *wanted* while at least one Remote is connected, is not in standby, has not asked the driver to disconnect,
 and is subscribed to at least one entity of the device. A driver that connects only while its device is wanted saves
-the battery of the device and of the Remote.
+the battery of the device and of the Remote. A [hub](hubs.md) needs no subscription: it is wanted while such a Remote is
+connected, also before it has entities.
 
 `DeviceHandle::wanted()` returns a `Wanted`:
 
@@ -157,9 +160,10 @@ the entities, and nothing else:
 | `DeviceConnection` | Meaning | The entities |
 | --- | --- | --- |
 | `Disconnected` | not connected, on purpose: nobody uses the device. A new device is in this state | keep the state they had |
-| `Connecting` | the driver connects | stay as they were: unavailable after `Unreachable`, else with their state |
+| `Connecting` | the driver connects | stay as they were: unavailable after `Unreachable` or `Unauthorized`, else with their state |
 | `Connected` | the driver is connected | show their state |
 | `Unreachable` | the driver can't reach the device | are shown as unavailable |
+| `Unauthorized` | the device refused the credentials of the driver | are shown as unavailable |
 
 While a device is unavailable, the library keeps the attributes its entities report and shows them when the device is
 back. Setting the connection the device has already does nothing.
@@ -169,6 +173,10 @@ that connects at once doesn't make its entities unavailable for a moment each ti
 
 An entity can also report `Unavailable` as its own state while its device is connected: for example a zone of a
 receiver that is switched off at the mains.
+
+`Unreachable` and `Unauthorized` look the same on a Remote today. They differ in what an error tells: when a command
+handler answers `CommandError::ServiceUnavailable` for an entity of such a device, the library sends the text code
+`DEVICE_UNREACHABLE` or `DEVICE_UNAUTHORIZED` with it, see [Errors](entities.md#errors).
 
 **A command waits while its device connects.** A button press that wakes a Remote from standby sends its command
 before the Remote says it is awake. The library ends the standby, the device becomes wanted, and the driver starts to
@@ -239,8 +247,8 @@ error when the device can't be reached or refused the credentials:
 
 | `ConnectError` | The supervisor |
 | --- | --- |
-| `Unreachable(reason)` | tries again after a delay |
-| `Unauthorized(reason)` | doesn't try again by itself, only at a wake or `retry` |
+| `Unreachable(reason)` | reports `Unreachable` and tries again after a delay |
+| `Unauthorized(reason)` | reports `Unauthorized` and doesn't try again by itself, only at a wake or `retry` |
 
 The `Link` of one connection:
 
@@ -254,7 +262,9 @@ The `Link` of one connection:
 The function has five seconds to return after `released()` (`Supervisor::release_grace`); then it is ended. Once a
 Remote wants the device again, at most 250 milliseconds of it are left: a connection that doesn't close at once is
 likely dead, and the Remote waits for the next one. A function that has not called `connected()` yet is ended at once:
-it has no connection to close.
+it has no connection to close. The supervisor waits until a function it ended has stopped, before it reports the
+connection and before it calls the function again: two connect functions of one device never run at a time. A function
+that blocks its thread instead of awaiting holds the supervisor up.
 
 A command that arrives after the release, as the button press that wakes the Remote, doesn't reach the released
 connection. It waits for the next one, within the connect wait (see "A command waits while its device connects" above). This holds only for a device with a
@@ -264,7 +274,8 @@ What the supervisor reports:
 
 - `Connecting` while an attempt runs;
 - `Connected` from `Link::connected` on;
-- `Unreachable` after an attempt failed, and while it waits for the next one;
+- `Unreachable` after an attempt failed, and while it waits for the next one; `Unauthorized` after the device refused
+  the credentials;
 - `Disconnected` after the function closed a connection because no Remote uses the device.
 
 The device state of the driver is not touched.
