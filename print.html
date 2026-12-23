@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ecbd8286.js";
+            window.path_to_searchindex_js = "searchindex-3fd35c19.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -835,10 +835,11 @@ the battery of the device and of the Remote.</p>
 <tr><td><code>wait_for(value)</code></td><td>waits until the device is wanted, or not wanted; returns at once if it is so already</td></tr>
 <tr><td><code>changed()</code></td><td>waits until the value changes, and returns the new value</td></tr>
 <tr><td><code>woken()</code></td><td>waits until a Remote starts to use the device</td></tr>
+<tr><td><code>released()</code></td><td>waits until the device stops being wanted, also when it is wanted again by now</td></tr>
 </tbody>
 </table>
 </div>
-<p>All three waits fail with <code>Error::Stopped</code> when the device was removed or the driver stopped. The example <code>device</code>
+<p>All four waits fail with <code>Error::Stopped</code> when the device was removed or the driver stopped. The example <code>device</code>
 connects and disconnects with <code>wait_for</code>:</p>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
 </span><span class="boring">fn main() {
@@ -870,6 +871,13 @@ another Remote wants the device already, or when a Remote leaves and comes back 
 once if a wake happened since the last call, or since <code>wanted()</code> was called. A new <code>Wanted</code> doesn’t see the wakes
 before it.</p>
 <p>Keep the work on each wake short: it comes more often than only after standby.</p>
+<p><code>released()</code> is the other half: it fires each time the device stops being wanted, and is not lost when the device is
+wanted again before the driver looked. That matters for a driver that runs on the Remote: it is suspended with the
+Remote. The system can suspend it before it has read <code>enter_standby</code>, and when it goes on, it finds <code>enter_standby</code> and
+<code>exit_standby</code> in its socket at once. For <code>changed()</code>, the device was wanted all the time. But the device has likely
+closed the connection meanwhile, and the driver’s own timers did not count the time of the suspend. A driver that
+connects only while its device is wanted closes the connection at each <code>released()</code> and connects again. The supervisor
+does that.</p>
 <p>A clone of <code>Wanted</code> remembers on its own what it has seen. To wait for a change and a wake in one <code>select!</code>, wait on two
 clones. The value and the wakes change in one step, so a clone that sees the device wanted also sees the wake that came
 with it:</p>
@@ -918,7 +926,10 @@ connect, but the command would reach the handler before the connection is there.
 the connection of its device is being made: the driver has reported a connection of the device before, the device is
 not <code>Connected</code>, and it is <code>Connecting</code> while a Remote uses it, or the command woke it. The handler gets the command
 once the driver reports another state than <code>Connecting</code>, or when the wait has run out, and answers as always. The
-later commands of the device wait behind it, in order.</p>
+later commands of the device wait behind it, in order. A device with a supervisor that was <code>Connected</code> when it stopped
+being wanted counts as not connected from then on, until the driver reports its connection again: the supervisor closes
+that connection and makes a new one, and the command waits for <code>Connected</code> or <code>Unreachable</code>, not for the <code>Disconnected</code>
+of the old connection.</p>
 <p><code>IntegrationBuilder::connect_wait</code> sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
 timeout; zero turns it off. <code>DeviceHandle::set_connect_wait</code> sets it for one device, for one that takes longer to
 connect after a wake or one that shouldn’t wait at all; <code>None</code> returns to the builder’s value. A change applies to the
@@ -989,14 +1000,19 @@ error when the device can’t be reached or refused the credentials:</p>
 </thead>
 <tbody>
 <tr><td><code>connected()</code></td><td>tells that the connection is up: the device is <code>Connected</code> from now on</td></tr>
-<tr><td><code>released()</code></td><td>waits until the connection is not needed anymore: no Remote uses the device, the device was removed, or the driver stops. Close the connection and return</td></tr>
+<tr><td><code>released()</code></td><td>waits until the connection is not needed anymore: no Remote uses the device, the device was removed, or the driver stops. Close the connection and return. Each standby of the last Remote that uses the device releases the connection, also when the Remote woke up before the function looked, as <code>Wanted::released</code></td></tr>
 <tr><td><code>woken()</code></td><td>waits until a Remote starts to use the device, as <code>Wanted::woken</code>. The wake that led to this connection doesn’t count</td></tr>
 <tr><td><code>device()</code></td><td>the <code>DeviceHandle</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>The function has five seconds to return after <code>released()</code> (<code>Supervisor::release_grace</code>); then it is ended. A function
-that has not called <code>connected()</code> yet is ended at once: it has no connection to close.</p>
+<p>The function has five seconds to return after <code>released()</code> (<code>Supervisor::release_grace</code>); then it is ended. Once a
+Remote wants the device again, at most 250 milliseconds of it are left: a connection that doesn’t close at once is
+likely dead, and the Remote waits for the next one. A function that has not called <code>connected()</code> yet is ended at once:
+it has no connection to close.</p>
+<p>A command that arrives after the release, as the button press that wakes the Remote, doesn’t reach the released
+connection. It waits for the next one, within the connect wait (see “A command waits while its device connects” above). This holds only for a device with a
+supervisor: a driver without one may keep its connection over a standby.</p>
 <p>What the supervisor reports:</p>
 <ul>
 <li><code>Connecting</code> while an attempt runs;</li>
@@ -1019,7 +1035,7 @@ full delay as well. After a connection that was up, it counts from its end.</p>
 <tr><td><code>policy(policy)</code></td><td><code>RetryPolicy::default()</code></td><td>the whole retry policy: the delays, the growth factor, the jitter and the stable uptime, see below</td></tr>
 <tr><td><code>backoff(initial, max)</code></td><td>500 ms, 30 s</td><td>the delay before the second attempt, and the longest delay. Below 50 ms counts as 50 ms</td></tr>
 <tr><td><code>stable_after(uptime)</code></td><td>30 s</td><td>how long a connection has to be up for the delays to start over when it ends</td></tr>
-<tr><td><code>release_grace(grace)</code></td><td>5 s</td><td>how long the function has to return after <code>released()</code></td></tr>
+<tr><td><code>release_grace(grace)</code></td><td>5 s</td><td>how long the function has to return after <code>released()</code>; 250 ms at most once a Remote wants the device again</td></tr>
 </tbody>
 </table>
 </div>
