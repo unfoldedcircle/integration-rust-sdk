@@ -17,6 +17,8 @@ _Changes in the next release_
   `SelectUpdate::no_current_option` and `no_options`; `MediaPlayerUpdate::clear_volume`, `clear_muted`,
   `clear_repeat`, `clear_shuffle`, `clear_source`, `clear_source_list`, `clear_sound_mode` and
   `clear_sound_mode_list`. Before, a typed update could only set them, and the last value stayed (#223).
+- `CoverUpdate::tilt_position(percent)` and `no_tilt_position()` report the tilt position of a cover, 0 to 100. The
+  Integration API marks tilt as planned: a Remote may not show it yet, and there is no tilt feature or command (#223).
 - The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
   action but `Pass`, for example `WebviewKey::BrowserHome` for a page that handles HOME itself. New
   `WebviewFunction::Home`, what HOME does by default, and `WebviewKey::BrowserHome`. A long press of HOME always closes

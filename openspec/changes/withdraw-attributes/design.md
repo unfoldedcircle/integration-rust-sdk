@@ -22,8 +22,8 @@ Current state, measured against 672ca83:
 
 - A media attribute alone, such as the title: `clear_media` followed by what the device gives
   does it, because only what changed is sent.
-- The tilt position of a cover: the Integration API marks tilt as planned, and a Remote does not
-  show it. The driver stops sending it until the API supports it.
+- Tilt features and commands of a cover: `uc_api` has none yet (its tilt features are commented
+  out).
 - Whole numbers sent as `21.0`: a JSON number has the same value either way.
 - Limits of the Integration API: both temperature limits of a climate entity are set together
   and its step is at least 0.1; a profile name of a voice assistant has 1 to 50 characters; a
@@ -45,6 +45,11 @@ Current state, measured against 672ca83:
 - **`no_color` withdraws hue and saturation together:** they describe one colour, and a device
   withdraws both.
 - **`Option<Option<_>>` as for the sensor:** `Some(None)` sends `null`. The last call wins.
+- **The tilt position before the API supports tilt.** The Integration API documents the attribute
+  `tilt_position`, 0 to 100, as planned, and `uc_api` has `CoverAttribute::TiltPosition`. The
+  Home Assistant driver sends it today, and the maintainers want to test it on a Remote.
+  Alternative: leave it out until tilt is released. Rejected for that reason. The rustdoc says
+  that a Remote may not show it yet.
 
 ## Risks / Trade-offs
 

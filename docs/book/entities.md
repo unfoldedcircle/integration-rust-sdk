@@ -139,7 +139,7 @@ of a light that is off, withdraw it: the update sends `null`, and the Remote no 
 | Update | Withdraws |
 | --- | --- |
 | `LightUpdate` | `no_brightness()`, `no_color()` (hue and saturation), `no_color_temperature()` |
-| `CoverUpdate` | `no_position()` |
+| `CoverUpdate` | `no_position()`, `no_tilt_position()` |
 | `ClimateUpdate` | `no_current_temperature()`, `no_target_temperature()` |
 | `SelectUpdate` | `no_current_option()`, `no_options()` |
 | `SensorUpdate`, `NumberUpdate` | `no_value()` |
@@ -417,6 +417,9 @@ knows is offered every entity.
 | `VoiceAssistant` | `VoiceAssistant::entity(id, name)` | none, added with a `VoiceHandler` | `VoiceAssistantUpdate` |
 | `Webview` | `Webview::entity(id, name, url)` | none, use `NoCommands` | `WebviewUpdate` |
 | `Raw` | `Raw::entity(type, id, name)` | `RawCommand` | `RawUpdate` |
+
+A cover reports its tilt position with `CoverUpdate::tilt_position`. The Integration API marks tilt as planned: a
+Remote may not show it yet, and there is no tilt feature or command.
 
 ## Testing
 

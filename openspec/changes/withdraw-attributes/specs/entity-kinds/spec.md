@@ -13,3 +13,11 @@ be sent as `null`. A value set later in the same update SHALL replace the withdr
 #### Scenario: A light that changes to a colour temperature
 - **WHEN** a driver reports a light update with a colour temperature and the colour withdrawn
 - **THEN** the `entity_change` has the colour temperature, and `hue` and `saturation` are `null`
+
+### Requirement: A cover reports its tilt position
+A cover update SHALL be able to set the attribute `tilt_position`, from 0 to 100, and to
+withdraw it. A larger value SHALL be sent as 100.
+
+#### Scenario: A tilted blind
+- **WHEN** a driver reports a cover update with a tilt position of 30
+- **THEN** the `entity_change` has `tilt_position` 30
