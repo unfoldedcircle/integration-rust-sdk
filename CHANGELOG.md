@@ -19,6 +19,9 @@ _Changes in the next release_
   `clear_sound_mode_list`. Before, a typed update could only set them, and the last value stayed (#223).
 - `CoverUpdate::tilt_position(percent)` and `no_tilt_position()` report the tilt position of a cover, 0 to 100. The
   Integration API marks tilt as planned: a Remote may not show it yet, and there is no tilt feature or command (#223).
+- `Wanted::released()` waits until a device stops being wanted, also when it is wanted again by now: a driver that
+  was suspended with the Remote finds `enter_standby` and `exit_standby` at once, and `changed()` sees no change
+  (#229).
 - `VoiceSession::timeout()`: the time limit of a voice session, the `timeout` of `voice_start` or 30 seconds. A driver
   passes it on to its assistant, so that a run there ends with the session (#222).
 - The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
@@ -473,6 +476,12 @@ _Changes in the next release_
 
 ### Fixed
 
+- A driver that was suspended with the Remote before it read `enter_standby` kept its old connection to the device,
+  which was likely dead: the supervisor saw the device wanted before and after. It now releases the connection at each
+  standby of the last Remote that uses the device, also when the Remote woke up before the supervisor looked. A
+  command that arrives after such a release, as the button press that wakes the Remote, waits for the next connection
+  instead of reaching the released one. A wake during the release grace leaves the connect function at most 250 ms of
+  it, instead of the whole five seconds (#229).
 - A `Supervisor` with a delay too long for its timer, such as `backoff(Duration::MAX, Duration::MAX)`, no longer
   panics: it waits for a wake or a retry (#213).
 

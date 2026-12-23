@@ -60,6 +60,11 @@
 //!   connection because no Remote uses the device. The entities keep their state.
 //!
 //! So a device that connects again when a Remote wakes up keeps the states of its entities.
+//! A command that arrives after the device stopped being wanted, as the button press that
+//! wakes a Remote, waits for the next connection, within the
+//! [connect wait](crate::IntegrationBuilder::connect_wait). It does not reach the connection
+//! that was released.
+//!
 //! A command that arrives before [`Link::connected`] finds no connection: answer it with
 //! [`CommandError::ServiceUnavailable`](crate::entity::CommandError::ServiceUnavailable), as
 //! the example `ws_device` does. Keep that moment short: connect first, read the state of
@@ -113,6 +118,9 @@ const MAX_DELAY: Duration = Duration::from_secs(30);
 const STABLE_AFTER: Duration = Duration::from_secs(30);
 /// How long the connect function has to return after it was released.
 const RELEASE_GRACE: Duration = Duration::from_secs(5);
+/// How long the connect function has at most to return after it was released, once a Remote
+/// wants the device again.
+const WAKE_GRACE: Duration = Duration::from_millis(250);
 /// The largest part by which a delay is shortened at random.
 const JITTER: f64 = 0.2;
 /// How much each delay grows after a further failed attempt.
@@ -353,7 +361,9 @@ impl Supervisor {
     }
 
     /// How long the connect function has to return after [`Link::released`], before it is
-    /// ended. The default is five seconds. A function that has not called
+    /// ended. The default is five seconds. Once a Remote wants the device again, at most
+    /// 250 milliseconds of it are left: a connection that does not close at once is likely
+    /// dead, and the Remote waits for the next one. A function that has not called
     /// [`Link::connected`] yet is ended at once: it has no connection to close.
     pub fn release_grace(mut self, grace: Duration) -> Self {
         self.release_grace = grace;
@@ -395,6 +405,9 @@ impl Supervisor {
     {
         let id = self.device.id().to_owned();
         let mut wanted = self.device.wanted();
+        if self.device.supervise().await.is_err() {
+            return;
+        }
         // The supervisor holds the sender too, so this never ends.
         let mut retries = retry.subscribe();
         // The attempts in a row that did not lead to a stable connection.
@@ -425,8 +438,9 @@ impl Supervisor {
             let mut attempt = Attempt(tokio::spawn(connect(link)));
             let result = tokio::select! {
                 result = &mut attempt.0 => Some(result),
-                // No Remote uses the device anymore, or the device is gone.
-                _ = wanted.wait_for(false) => None,
+                // No Remote uses the device anymore, also when one wants it again by now, or
+                // the device is gone.
+                _ = wanted.released() => None,
             };
             let result = match result {
                 Some(result) if wanted.get() => result,
@@ -435,13 +449,8 @@ impl Supervisor {
                     // it is ended at once, so that a quick wake does not wait for it.
                     if ended.is_none() && up.get().is_some() {
                         released.cancel();
-                        let returned = tokio::time::timeout(self.release_grace, &mut attempt.0);
-                        if returned.await.is_err() {
-                            warn!(
-                                device = id,
-                                "the connect function did not return after its release"
-                            );
-                        }
+                        self.wait_for_release(&id, &mut attempt, wanted.clone())
+                            .await;
                     }
                     drop(attempt);
                     if up.get().is_some() {
@@ -513,6 +522,32 @@ impl Supervisor {
             tokio::time::sleep_until(ended + self.policy.min_gap).await;
         }
         debug!(device = id, "the supervisor of the device ended");
+    }
+}
+
+impl Supervisor {
+    /// Gives a released connect function the grace to return. Once a Remote wants the device
+    /// again, at most [`WAKE_GRACE`] of it is left: a connection that does not close at once is
+    /// likely dead, and the Remote waits for the next one.
+    async fn wait_for_release(&self, id: &str, attempt: &mut Attempt, mut wanted: Wanted) {
+        let deadline = Instant::now() + self.release_grace;
+        let woken = async {
+            if wanted.wait_for(true).await.is_err() {
+                // The device is gone: the whole grace.
+                return std::future::pending().await;
+            }
+            let deadline = deadline.min(Instant::now() + WAKE_GRACE);
+            tokio::time::sleep_until(deadline).await;
+        };
+        tokio::select! {
+            _ = &mut attempt.0 => {}
+            () = tokio::time::sleep_until(deadline) => {
+                warn!(device = id, "the connect function did not return after its release");
+            }
+            () = woken => {
+                debug!(device = id, "the released connect function is ended for a wake");
+            }
+        }
     }
 }
 
@@ -595,8 +630,14 @@ impl Link {
     /// Waits until the connection is not needed anymore: no Remote uses the device, the
     /// device was removed, or the driver stops. The function should then close the
     /// connection and return. It is ended if it takes longer than the
-    /// [grace](Supervisor::release_grace). Before [`connected`](Self::connected), it is
-    /// ended at once instead, so this fires only for a connection that is up.
+    /// [grace](Supervisor::release_grace), or 250 milliseconds once a Remote wants the device
+    /// again. Before [`connected`](Self::connected), it is ended at once instead, so this
+    /// fires only for a connection that is up.
+    ///
+    /// Each standby of the last Remote that uses the device releases the connection, also
+    /// when the Remote woke up again before the function looked: a driver that runs on the
+    /// Remote is suspended with it, and the connection is likely dead when it goes on. The
+    /// next connection follows at once.
     pub async fn released(&self) {
         self.released.cancelled().await;
     }

@@ -61,16 +61,26 @@ pub(crate) struct ConnectWait {
     pub(crate) connection: watch::Receiver<DeviceConnection>,
     /// When the command stops waiting.
     pub(crate) until: Instant,
+    /// Whether the device reported `Connected` last when the command arrived: its connection
+    /// was released.
+    pub(crate) released: bool,
 }
 
 impl ConnectWait {
     /// Waits for a report that is not `Connecting`, at most until the limit or `due`. Returns
     /// when the device is removed as well.
+    ///
+    /// A command waits for a device that reported `Connected` last only when that connection
+    /// was released: then `Disconnected`, the end of the old connection, does not end the wait
+    /// either, the next connection does.
     async fn done(mut self, due: Instant) {
+        let released = self.released;
         let reported = async {
             while self.connection.changed().await.is_ok() {
-                if *self.connection.borrow_and_update() != DeviceConnection::Connecting {
-                    break;
+                match *self.connection.borrow_and_update() {
+                    DeviceConnection::Connecting => {}
+                    DeviceConnection::Disconnected if released => {}
+                    _ => break,
                 }
             }
         };
@@ -620,6 +630,7 @@ mod tests {
             job.connecting = Some(ConnectWait {
                 connection: connection.subscribe(),
                 until: Instant::now() + Duration::from_millis(limit),
+                released: false,
             });
             job
         };
