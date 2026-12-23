@@ -121,6 +121,7 @@ with a `VoiceSession`:
 | `audio()` | the `AudioConfig` of the audio the Remote sends |
 | `profile_id()` | the profile the user chose, if the entity has profiles |
 | `wants_speech_response()` | whether the Remote wants a spoken answer |
+| `timeout()` | the time limit of the session, see [Limits](#limits) |
 
 Parameters the Remote leaves out have the defaults of `AudioConfig::default()`. The format of a session is the one of
 `audio()`, not the one the entity asked for.
@@ -156,7 +157,9 @@ for example `audio/mpeg`.
 - An error sends the event `error` with the code and the message of the `VoiceError`. The Remote shows it.
 - A panic is caught and sends `error` with `UNEXPECTED_ERROR`. This needs unwinding: built with `panic = "abort"`, the
   driver ends instead.
-- A handler that runs longer than the session timeout is dropped, and the Remote gets `error` with `TIMEOUT`.
+- A handler that runs longer than the session timeout is dropped, and the Remote gets `error` with `TIMEOUT`. The
+  timeout counts from the call of the handler; `timeout()` returns it, so that the driver can give its assistant the
+  same limit.
 
 | `VoiceError` | Code | Meaning |
 | --- | --- | --- |

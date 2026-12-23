@@ -11,6 +11,8 @@ _Changes in the next release_
 
 ### Added
 
+- `VoiceSession::timeout()`: the time limit of a voice session, the `timeout` of `voice_start` or 30 seconds. A driver
+  passes it on to its assistant, so that a run there ends with the session (#222).
 - The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
   action but `Pass`, for example `WebviewKey::BrowserHome` for a page that handles HOME itself. New
   `WebviewFunction::Home`, what HOME does by default, and `WebviewKey::BrowserHome`. A long press of HOME always closes
