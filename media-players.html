@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bcdc6288.js";
+            window.path_to_searchindex_js = "searchindex-0e3045dd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -471,8 +471,9 @@ are more pages. The library sends at most <code>limit</code> items and leaves ou
 <p>The library sends an item in the shape the Integration API defines, and logs a warning for each item it changes or
 leaves out:</p>
 <ul>
-<li>An item without a title, or with an id over 255 characters, is not sent. If it is the browsed item itself, the
-request fails with 500.</li>
+<li>An item without a title, or with an id over 2048 characters, is not sent. If it is the browsed item itself, the
+request fails with 500. For a Remote with firmware 2.15.0 or older the limit of the id is 255 characters: it would
+refuse the whole answer. Keep the ids short if the driver should show all items there.</li>
 <li>A title, subtitle, artist or album over 255 characters is cut to 255. A class or type over 255 characters, or a
 thumbnail over 32768, is not sent.</li>
 <li>Only the browsed item has children: the children of a child and of search results are not sent.</li>
