@@ -82,7 +82,7 @@ let now_playing = MediaPlayerUpdate::new()
     .position(0);
 ```
 
-### Clearing the media
+### Clearing attributes
 
 An attribute that is not set in an update keeps its value. To take a value away, clear it: the update sends `null`, and
 the Remote no longer shows a value.
@@ -92,6 +92,10 @@ the Remote no longer shows a value.
 | `clear_media()` | everything that describes the media: the position and its time, the duration, the title, artist, album and playlist, the id and type, and the images |
 | `clear_position()` | the position and its time, so that the Remote stops counting, such as for a live stream |
 | `clear_duration()` | the duration |
+| `clear_volume()`, `clear_muted()` | the volume, whether it is muted |
+| `clear_repeat()`, `clear_shuffle()` | the repeat mode, whether it shuffles |
+| `clear_source()`, `clear_source_list()` | the source, the list of sources |
+| `clear_sound_mode()`, `clear_sound_mode_list()` | the sound mode, the list of sound modes |
 
 Use `clear_media` when the player stopped, or plays something it cannot describe. A value set before the clear in the
 same update is cleared as well; one set after it is kept:

@@ -11,6 +11,12 @@ _Changes in the next release_
 
 ### Added
 
+- Typed updates can withdraw an attribute that the device no longer gives: the update sends `null`, and the Remote no
+  longer shows a value. `LightUpdate::no_brightness`, `no_color` (hue and saturation) and `no_color_temperature`;
+  `CoverUpdate::no_position`; `ClimateUpdate::no_current_temperature` and `no_target_temperature`;
+  `SelectUpdate::no_current_option` and `no_options`; `MediaPlayerUpdate::clear_volume`, `clear_muted`,
+  `clear_repeat`, `clear_shuffle`, `clear_source`, `clear_source_list`, `clear_sound_mode` and
+  `clear_sound_mode_list`. Before, a typed update could only set them, and the last value stayed (#223).
 - The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
   action but `Pass`, for example `WebviewKey::BrowserHome` for a page that handles HOME itself. New
   `WebviewFunction::Home`, what HOME does by default, and `WebviewKey::BrowserHome`. A long press of HOME always closes

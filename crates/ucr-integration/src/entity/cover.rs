@@ -123,7 +123,8 @@ pub enum CoverState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoverUpdate {
     state: Option<CoverState>,
-    position: Option<u8>,
+    // `Some(None)` withdraws the attribute.
+    position: Option<Option<u8>>,
 }
 
 impl CoverUpdate {
@@ -143,7 +144,15 @@ impl CoverUpdate {
     /// 100.
     #[must_use]
     pub fn position(mut self, percent: u8) -> Self {
-        self.position = Some(percent.min(100));
+        self.position = Some(Some(percent.min(100)));
+        self
+    }
+
+    /// Withdraws the position: the Remote no longer shows one, such as for a cover that does
+    /// not know it.
+    #[must_use]
+    pub fn no_position(mut self) -> Self {
+        self.position = Some(None);
         self
     }
 }
@@ -276,6 +285,10 @@ mod tests {
         assert_eq!(
             attributes(CoverUpdate::new().state(CoverState::Opening).position(130)),
             json!({ "state": "OPENING", "position": 100 })
+        );
+        assert_eq!(
+            attributes(CoverUpdate::new().position(50).no_position()),
+            json!({ "position": null })
         );
         for (state, name) in [
             (CoverState::Open, "OPEN"),
