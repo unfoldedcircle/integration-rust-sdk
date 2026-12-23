@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-0e3045dd.js";
+            window.path_to_searchindex_js = "searchindex-9ea5826d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ef63b970.js"></script>
@@ -301,6 +301,7 @@ with a <code>VoiceSession</code>:</p>
 <tr><td><code>audio()</code></td><td>the <code>AudioConfig</code> of the audio the Remote sends</td></tr>
 <tr><td><code>profile_id()</code></td><td>the profile the user chose, if the entity has profiles</td></tr>
 <tr><td><code>wants_speech_response()</code></td><td>whether the Remote wants a spoken answer</td></tr>
+<tr><td><code>timeout()</code></td><td>the time limit of the session, see <a href="#limits">Limits</a></td></tr>
 </tbody>
 </table>
 </div>
@@ -338,7 +339,9 @@ for example <code>audio/mpeg</code>.</p>
 <li>An error sends the event <code>error</code> with the code and the message of the <code>VoiceError</code>. The Remote shows it.</li>
 <li>A panic is caught and sends <code>error</code> with <code>UNEXPECTED_ERROR</code>. This needs unwinding: built with <code>panic = "abort"</code>, the
 driver ends instead.</li>
-<li>A handler that runs longer than the session timeout is dropped, and the Remote gets <code>error</code> with <code>TIMEOUT</code>.</li>
+<li>A handler that runs longer than the session timeout is dropped, and the Remote gets <code>error</code> with <code>TIMEOUT</code>. The
+timeout counts from the call of the handler; <code>timeout()</code> returns it, so that the driver can give its assistant the
+same limit.</li>
 </ul>
 <div class="table-wrapper">
 <table>
