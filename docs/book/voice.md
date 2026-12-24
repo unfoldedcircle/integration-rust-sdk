@@ -154,7 +154,9 @@ for example `audio/mpeg`.
 **The end.** The session ends when the handler returns:
 
 - `Ok(())` sends the event `finished`.
-- An error sends the event `error` with the code and the message of the `VoiceError`. The Remote shows it.
+- An error sends the event `error` with the code and the message of the `VoiceError`. The Remote shows it. It ends the
+  session on the Remote as well: no `finished` follows, and the driver does not need one. When an assistant reports an
+  error and then the end of its run, return at the error.
 - A panic is caught and sends `error` with `UNEXPECTED_ERROR`. This needs unwinding: built with `panic = "abort"`, the
   driver ends instead.
 - A handler that runs longer than the session timeout is dropped, and the Remote gets `error` with `TIMEOUT`. The
