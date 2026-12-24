@@ -1,5 +1,6 @@
 //! The settings a driver takes from environment variables.
 
+use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -11,6 +12,8 @@ use crate::{Error, MessageTracing};
 const INTERFACE: &str = "UC_INTEGRATION_INTERFACE";
 /// The port to listen on. Set by the Remote for a driver it runs.
 const PORT: &str = "UC_INTEGRATION_HTTP_PORT";
+/// The token Remotes must authenticate with.
+const TOKEN: &str = "UC_INTEGRATION_WEBSOCKET_TOKEN";
 /// Which messages to trace: `in`, `out` or `all`.
 const MSG_TRACING: &str = "UC_API_MSG_TRACING";
 /// `true` or `1`: do not advertise the driver with mDNS.
@@ -31,6 +34,7 @@ const ARTWORK_BASE_URL: &str = "UC_ARTWORK_BASE_URL";
 pub(crate) struct Environment {
     pub(crate) address: Option<IpAddr>,
     pub(crate) port: Option<u16>,
+    pub(crate) token: Option<Secret>,
     pub(crate) tracing: Option<MessageTracing>,
     pub(crate) mdns_disabled: bool,
     // Read where the driver is advertised.
@@ -43,6 +47,16 @@ pub(crate) struct Environment {
     /// Checked, without a slash at the end.
     #[cfg(feature = "artwork")]
     pub(crate) artwork_base_url: Option<String>,
+}
+
+/// A value that its `Debug` output does not show.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Secret(pub(crate) String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
+    }
 }
 
 impl Environment {
@@ -101,6 +115,7 @@ impl Environment {
         Ok(Self {
             address,
             port,
+            token: var(TOKEN).map(Secret),
             tracing,
             mdns_disabled,
             mdns_hostname: var(MDNS_HOSTNAME),
@@ -134,6 +149,7 @@ mod tests {
             (MSG_TRACING, ""),
             (MDNS_HOSTNAME, ""),
             (SETUP_TIMEOUT, ""),
+            (TOKEN, ""),
         ];
         assert_eq!(read(&empty).unwrap(), Environment::default());
     }
@@ -157,6 +173,14 @@ mod tests {
             );
             assert!(error.to_string().contains(name), "{error}");
         }
+    }
+
+    #[test]
+    fn token() {
+        let env = read(&[(TOKEN, "s3cret")]).unwrap();
+        assert_eq!(env.token, Some(Secret("s3cret".to_owned())));
+        // The value is not shown.
+        assert!(!format!("{env:?}").contains("s3cret"));
     }
 
     #[test]

@@ -358,6 +358,9 @@ _Changes in the next release_
 - `SupervisorHandle::set_policy(policy)` replaces the retry policy of a running supervisor, for delays a user changed
   in the setup flow. It applies from the next delay on; a delay that runs is kept, and the count of failed attempts and
   a connection that is up are not touched. `retry()` as well makes the next attempt at once (#233).
+- `bind` takes the token Remotes must authenticate with from `UC_INTEGRATION_WEBSOCKET_TOKEN` when none is set in code,
+  so that whoever runs an external driver, for example in a container, can set it. `auth_token` in code wins; an empty
+  variable counts as not set. The value is not logged (#246).
 
 ### Changed
 

@@ -124,7 +124,7 @@ another host, nothing needs to be set: the defaults work.
 | Configuration directory | `UC_CONFIG_HOME`, set by the Remote | the current directory |
 | Writable directories | only `config_dir()` and `data_dir()`; kept on an update of the driver | wherever the process may write |
 | Log output | to the systemd journal, with priorities | to standard output, with time and level, unless systemd sends it to the journal |
-| Authentication token | none: every Remote that can reach the driver may use it | optional, `auth_token` |
+| Authentication token | none: every Remote that can reach the driver may use it | optional, `auth_token` or `UC_INTEGRATION_WEBSOCKET_TOKEN` |
 | Stopped by | SIGTERM | Ctrl-C or SIGTERM, with `run_until_shutdown` |
 
 ### The environment variables
@@ -138,6 +138,7 @@ variable and the value, and the limit of `setup_timeout` applies, or none.
 |---|---|---|---|
 | `UC_INTEGRATION_INTERFACE` | the IP address to listen on | all IPv4 interfaces (`0.0.0.0`) | code: `listen` wins |
 | `UC_INTEGRATION_HTTP_PORT` | the port to listen on | the `port` of the metadata, or else 9090 | code: `listen` wins; the variable wins over the `port` of the metadata |
+| `UC_INTEGRATION_WEBSOCKET_TOKEN` | the token Remotes must authenticate with; never logged | none: no authentication | code: `auth_token` wins |
 | `UC_API_MSG_TRACING` | message tracing: `in`, `out` or `all`; any other value: none | none | code: `message_tracing` wins |
 | `UC_DISABLE_MDNS_PUBLISH` | `true` or `1`: no mDNS advertisement; any other value: advertise | advertise | code: `mdns` wins |
 | `UC_MDNS_LOCAL_HOSTNAME` | the host name of the mDNS advertisement | made from the driver id | environment only |
@@ -168,7 +169,6 @@ These are set in code only:
 | `heartbeat` | 20 s interval, 40 s timeout | the ping to a Remote, and when a silent connection is closed |
 | `max_message_size` | 256 KiB | the largest message a Remote may send |
 | `max_connections` | 10 | how many connections may be open at once |
-| `auth_token` | none | a token Remotes must authenticate with |
 
 `bind` fails with `Error::InvalidSetting` for a zero command timeout, a zero heartbeat interval, a heartbeat timeout
 shorter than the interval, or zero for the message size or the connections.

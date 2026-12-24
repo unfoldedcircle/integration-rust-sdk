@@ -357,6 +357,9 @@ impl IntegrationBuilder {
     /// A Remote may send the token in the `auth-token` header of the connection request or in
     /// an `auth` message; the driver accepts both. Without a token every Remote that can reach
     /// the driver may use it, which is what a driver installed on the Remote does.
+    ///
+    /// Without a token in code, [`bind`](Self::bind) takes the one of
+    /// `UC_INTEGRATION_WEBSOCKET_TOKEN`, so that whoever runs the driver can set it.
     #[must_use]
     pub fn auth_token(mut self, token: impl Into<String>) -> Self {
         self.config.token = Some(token.into());
@@ -564,6 +567,7 @@ impl IntegrationBuilder {
     /// |---|---|
     /// | `UC_INTEGRATION_INTERFACE` | the address to listen on, instead of all IPv4 interfaces |
     /// | `UC_INTEGRATION_HTTP_PORT` | the port, instead of the one of the metadata or 9090 |
+    /// | `UC_INTEGRATION_WEBSOCKET_TOKEN` | the token Remotes must authenticate with, see [`auth_token`](IntegrationBuilder::auth_token); never logged |
     /// | `UC_API_MSG_TRACING` | message tracing: `in`, `out` or `all` |
     /// | `UC_DISABLE_MDNS_PUBLISH` | `true`: no mDNS advertisement |
     /// | `UC_MDNS_LOCAL_HOSTNAME` | the host name of the mDNS advertisement |
@@ -638,6 +642,10 @@ impl IntegrationBuilder {
         )?;
         let (addr, tracing, mdns) = self.resolve(&environment);
         self.config.tracing = tracing;
+        // The token set in code wins.
+        if self.config.token.is_none() {
+            self.config.token = environment.token.as_ref().map(|token| token.0.clone());
+        }
         let setup_timeout = self.resolve_setup_timeout(&environment);
         let mut listeners = Vec::with_capacity(2);
         #[cfg(feature = "tls")]
@@ -1304,6 +1312,29 @@ mod tests {
         assert!(mdns);
         let (.., mdns) = builder().mdns(false).resolve(&Environment::default());
         assert!(!mdns);
+    }
+
+    #[tokio::test]
+    async fn the_token_comes_from_code_or_else_the_environment() {
+        let environment = || Environment {
+            token: Some(crate::env::Secret("from-env".to_owned())),
+            ..Environment::default()
+        };
+        let token = async |builder: IntegrationBuilder, environment| {
+            let builder = builder.listen(addr("127.0.0.1:0")).mdns(false);
+            let integration = builder.bind_in(environment).await.unwrap();
+            integration.config.token.clone()
+        };
+        assert_eq!(token(builder(), Environment::default()).await, None);
+        assert_eq!(
+            token(builder(), environment()).await.as_deref(),
+            Some("from-env")
+        );
+        let in_code = builder().auth_token("from-code");
+        assert_eq!(
+            token(in_code, environment()).await.as_deref(),
+            Some("from-code")
+        );
     }
 
     #[tokio::test]
