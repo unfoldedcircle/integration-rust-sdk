@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-12ad5573.js";
+            window.path_to_searchindex_js = "searchindex-9a18d21c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -951,13 +951,15 @@ once the driver reports another state than <code>Connecting</code>, or when the 
 later commands of the device wait behind it, in order. A device with a supervisor that was <code>Connected</code> when it stopped
 being wanted counts as not connected from then on, until the driver reports its connection again: the supervisor closes
 that connection and makes a new one, and the command waits for <code>Connected</code> or <code>Unreachable</code>, not for the <code>Disconnected</code>
-of the old connection.</p>
+of the old connection. A device with a supervisor that is <code>Disconnected</code> while a Remote uses it is about to connect, and
+a command for it waits as well: the supervisor may not have had a turn yet, as when the command arrives together with
+<code>exit_standby</code>.</p>
 <p><code>IntegrationBuilder::connect_wait</code> sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
 timeout; zero turns it off. <code>DeviceHandle::set_connect_wait</code> sets it for one device, for one that takes longer to
 connect after a wake or one that shouldn’t wait at all; <code>None</code> returns to the builder’s value. A change applies to the
 commands that arrive after it. A wait over 1.5 seconds still carries out the command once the device connects, while
-the Remote may already show a timeout. The wait counts toward <code>command_timeout</code>. A device that is <code>Unreachable</code> or <code>Disconnected</code>
-without a wake, and a device whose driver never reports a connection, don’t hold commands. A driver that reports
+the Remote may already show a timeout. The wait counts toward <code>command_timeout</code>. A device that is <code>Unreachable</code>, one that is
+<code>Disconnected</code> without a wake or a supervisor, and a device whose driver never reports a connection, don’t hold commands. A driver that reports
 <code>Connecting</code> must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
 time.</p>
 <h2 id="the-supervisor"><a class="header" href="#the-supervisor">The supervisor</a></h2>
