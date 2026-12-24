@@ -42,6 +42,11 @@ _Changes in the next release_
   waited on: `RemoteInfo` with an id, the host name, the language, whether the Remote is awake, and what it subscribed
   to (`Subscribed`), also ids of entities that do not exist. The library asks a Remote for its localization again at
   each `connect` and at each end of a standby, since the Integration API has no event for a changed language (#230).
+- `MediaPlayerUpdate::replace_media()`: for a device that reports the whole media with each change. What the update
+  gives of the media information is set, everything else of it is cleared, whatever the order of the calls. A position
+  without its time keeps getting the time from the library; without a position, both are cleared. The images are not
+  part of it and stay as they are. With `clear_media()` and a position, the time was cleared, and the Remote got the
+  position without a time (#239).
 - Typed updates can withdraw an attribute that the device no longer gives: the update sends `null`, and the Remote no
   longer shows a value. `LightUpdate::no_brightness`, `no_color` (hue and saturation) and `no_color_temperature`;
   `CoverUpdate::no_position`; `ClimateUpdate::no_current_temperature` and `no_target_temperature`;
