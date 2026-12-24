@@ -276,8 +276,9 @@ impl DeviceHandle {
     }
 
     /// Tells the library that a supervisor keeps the device connected: it closes the connection
-    /// whenever the device stops being wanted. A command that arrives after such a release
-    /// waits for the next connection instead of using the old one.
+    /// whenever the device stops being wanted, and connects it while it is wanted. A command
+    /// that arrives after such a release waits for the next connection instead of using the
+    /// old one, and so does a command for a device that is wanted and disconnected.
     pub(crate) async fn supervise(&self) -> Result<(), Error> {
         if self.removed() && !self.commands.is_closed() {
             return Ok(());
