@@ -221,7 +221,14 @@ pub(crate) enum Effect {
         max_id: usize,
     },
     /// Start the voice handler of an entity for a session.
-    StartVoice { session: u64, info: VoiceStartInfo },
+    StartVoice {
+        session: u64,
+        info: VoiceStartInfo,
+        /// The device of the entity if its connection was released and the driver has not
+        /// reported since: the handler starts at its next report, once the connect function
+        /// of the old connection has ended.
+        released: Option<String>,
+    },
     /// Give the handler of a voice session audio. `None`: no more audio follows.
     VoiceAudio { session: u64, chunk: Option<Bytes> },
     /// End the handler of a voice session: the session was ended.
@@ -1644,10 +1651,19 @@ impl Core {
             entity = info.entity_id,
             "voice session started"
         );
+        let released = self
+            .entities
+            .get(&info.entity_id)
+            .and_then(|record| record.device.clone())
+            .filter(|device| self.devices.get(device).is_some_and(|d| d.released));
         // The Remote waits at most 2 seconds for this answer, so it does not wait for the
-        // handler.
+        // handler, nor for a released connection to end.
         send(outgoing::ok(id));
-        effects.push(Effect::StartVoice { session, info });
+        effects.push(Effect::StartVoice {
+            session,
+            info,
+            released,
+        });
     }
 
     /// A binary frame of a Remote. It belongs to the session the Remote started with the id
@@ -2894,15 +2910,25 @@ mod tests {
                 Effect::AbortSetup { setup } => json!({ "abort_setup": setup }),
                 #[cfg(feature = "artwork")]
                 Effect::Artwork { used, unused } => json!({ "used": used, "unused": unused }),
-                Effect::StartVoice { session, info } => json!({
-                    "start_voice": session,
-                    "entity": info.entity_id,
-                    "session_id": info.session_id,
-                    "sample_rate": info.audio.sample_rate,
-                    "profile": info.profile_id,
-                    "speech": info.speech_response,
-                    "timeout": info.timeout.as_secs(),
-                }),
+                Effect::StartVoice {
+                    session,
+                    info,
+                    released,
+                } => {
+                    let mut start = json!({
+                        "start_voice": session,
+                        "entity": info.entity_id,
+                        "session_id": info.session_id,
+                        "sample_rate": info.audio.sample_rate,
+                        "profile": info.profile_id,
+                        "speech": info.speech_response,
+                        "timeout": info.timeout.as_secs(),
+                    });
+                    if let Some(device) = released {
+                        start["released"] = json!(device);
+                    }
+                    start
+                }
                 Effect::VoiceAudio { session, chunk } => json!({
                     "voice_audio": session,
                     "chunk": chunk.as_ref().map(|chunk| chunk.to_vec()),
@@ -5845,6 +5871,42 @@ mod tests {
                 "profile": "de", "speech": true, "timeout": 12
             })
         );
+    }
+
+    #[test]
+    fn a_voice_command_after_a_release_starts_at_the_next_report() {
+        let mut core = core_with(&[1]);
+        core.add_device("x".into(), T).unwrap();
+        let entity = VoiceAssistant::entity("va", "Assistant");
+        let device = Some(("x".to_owned(), T));
+        core.add_entity(entity.def, entity.attributes, T, device, true)
+            .unwrap();
+        let device = "x".to_owned();
+        core.handle(Input::Supervise {
+            device,
+            instance: T,
+        });
+        let ids = Some(json!({ "entity_ids": ["va"] }));
+        core.handle(request(1, 1, "subscribe_events", ids));
+        connection(&mut core, "x", Connected);
+        let start = |core: &mut Core| {
+            let effects = voice_command(core, 1, "voice_start", json!({ "session_id": 8 }));
+            let effects = summary(&effects);
+            // The answer does not wait.
+            assert_eq!(effects[0], ok(1, 30));
+            let start = effects[1].clone();
+            voice_finished(core, start["start_voice"].as_u64().unwrap(), Ok(()));
+            start.get("released").cloned()
+        };
+        assert_eq!(start(&mut core), None);
+
+        // The voice button woke the Remote: the released connection is not used (#248).
+        core.handle(event(1, "enter_standby"));
+        core.handle(event(1, "exit_standby"));
+        assert_eq!(start(&mut core), Some(json!("x")));
+        // The supervisor reported the end of the old connection.
+        connection(&mut core, "x", Disconnected);
+        assert_eq!(start(&mut core), None);
     }
 
     #[test]

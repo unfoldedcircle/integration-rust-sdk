@@ -757,11 +757,19 @@ pub(crate) async fn run(
                         }));
                     }
                 }
-                Effect::StartVoice { session, info } => {
+                Effect::StartVoice {
+                    session,
+                    info,
+                    released,
+                } => {
                     let handler = voice_handlers.get(&info.entity_id);
+                    // The next report of the device: the one after the release.
+                    let released = released
+                        .and_then(|device| workers.connections.get(&device))
+                        .map(watch::Sender::subscribe);
                     match (handler, sender.upgrade()) {
                         (Some(handler), Some(engine)) => {
-                            let link = voice::spawn(handler, session, info, engine);
+                            let link = voice::spawn(handler, session, info, released, engine);
                             voice_sessions.insert(session, link);
                         }
                         // The entity was removed in this very moment.

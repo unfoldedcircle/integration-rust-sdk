@@ -10,8 +10,11 @@ use common::Driver;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use ucr_integration::DeviceHandle;
-use ucr_integration::entity::{CommandError, EntityHandle, Switch, SwitchCommand, SwitchState};
+use ucr_integration::entity::{
+    CommandError, EntityHandle, Switch, SwitchCommand, SwitchState, VoiceAssistant,
+};
 use ucr_integration::supervisor::{ConnectError, Link, RetryPolicy, Supervisor};
+use ucr_integration::voice::VoiceError;
 use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(150);
@@ -914,6 +917,65 @@ async fn the_command_that_comes_with_the_wake_waits_for_the_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_command_that_comes_with_the_wake_waits_for_the_connection_on_threads() {
     the_command_that_comes_with_the_wake(10).await;
+}
+
+/// The voice button wakes the Remote: `enter_standby`, `exit_standby` and `voice_start` come
+/// together, while the released connection is still being closed (#248).
+#[tokio::test]
+async fn a_voice_command_that_comes_with_the_wake_does_not_use_the_released_connection() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel::<String>();
+    // The number of the connection that is open or being made; 0: none.
+    let open = Arc::new(AtomicUsize::new(0));
+    let (voice, current) = (report.clone(), open.clone());
+    let assistant = VoiceAssistant::entity("assistant", "Assistant");
+    tv.add_voice_assistant(assistant, move |_session| {
+        let (voice, current) = (voice.clone(), current.clone());
+        async move {
+            let open = current.load(Ordering::SeqCst);
+            voice
+                .send(format!("voice with connection {open} open"))
+                .unwrap();
+            Ok::<_, VoiceError>(())
+        }
+    })
+    .await
+    .unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    Supervisor::new(&tv).run(move |link| {
+        let (report, open, connections) = (report.clone(), open.clone(), connections.clone());
+        async move {
+            let number = connections.fetch_add(1, Ordering::SeqCst) + 1;
+            open.store(number, Ordering::SeqCst);
+            link.connected().await;
+            report.send("connected".into()).unwrap();
+            link.released().await;
+            // Closing takes a moment, less than the grace after a wake.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            open.store(0, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    let mut remote = remote(&driver).await;
+    assert_eq!(reports.recv().await.unwrap(), "connected");
+
+    remote.send_event("enter_standby", None).await.unwrap();
+    remote.send_event("exit_standby", None).await.unwrap();
+    let start = json!({
+        "entity_type": "voice_assistant",
+        "entity_id": "assistant",
+        "cmd_id": "voice_start",
+        "params": { "session_id": 8 }
+    });
+    let response = remote.request("entity_command", Some(start)).await.unwrap();
+    // The answer does not wait for the connection.
+    assert_eq!(response["code"], 200, "{response}");
+    let seen = reports_until_silent(&mut reports).await;
+    let voice: Vec<_> = seen.iter().filter(|r| r.starts_with("voice")).collect();
+    // The handler starts once the released connection is closed: with the next one or none.
+    assert_eq!(voice.len(), 1, "{seen:?}");
+    assert_ne!(voice[0], "voice with connection 1 open", "{seen:?}");
+    assert!(seen.iter().any(|r| r == "connected"), "{seen:?}");
 }
 
 #[tokio::test]

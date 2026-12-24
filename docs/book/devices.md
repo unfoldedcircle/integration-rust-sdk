@@ -189,7 +189,8 @@ being wanted counts as not connected from then on, until the driver reports its 
 that connection and makes a new one, and the command waits for `Connected` or `Unreachable`, not for the `Disconnected`
 of the old connection. A device with a supervisor that is `Disconnected` while a Remote uses it is about to connect, and
 a command for it waits as well: the supervisor may not have had a turn yet, as when the command arrives together with
-`exit_standby`.
+`exit_standby`. A voice session of such a device waits only for the end of the released connection, see
+[Voice assistants](voice.md#limits).
 
 `IntegrationBuilder::connect_wait` sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
 timeout; zero turns it off. `DeviceHandle::set_connect_wait` sets it for one device, for one that takes longer to
