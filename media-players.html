@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b341793e.js";
+            window.path_to_searchindex_js = "searchindex-58bfe40c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -289,6 +289,28 @@ same update is cleared as well; one set after it is kept:</p>
 </span><span class="boring">fn main() {
 </span>let stopped = MediaPlayerUpdate::new().state(MediaPlayerState::On).clear_media();
 <span class="boring">}</span></code></pre>
+<p>A position set after <code>clear_media()</code> keeps the time cleared: the Remote gets the position without a time. For a device
+that reports the whole media with each change, use <code>replace_media()</code> instead. What the update gives of the media
+information is set, and everything else of it is cleared, whatever the order of the calls. The media information is
+the title, artist, album and playlist, the id and type, the duration, and the position with its time:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>// The next track has no album: the album of the track before is cleared.
+let next = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+    .replace_media()
+    .title("Freddie Freeloader")
+    .artist("Miles Davis")
+    .position(0);
+<span class="boring">}</span></code></pre>
+<ul>
+<li>A position without its time gets the time from the library, as for <code>position()</code>: when the position or the state
+changed. Without a position, the position and its time are both cleared.</li>
+<li>The images are not part of it, and stay as they are. They often come later than the rest, from the
+<a href="artwork.html">artwork store</a> or from a driver that loads them. A driver that sets <code>image_url</code> itself sets the image of
+the new media, or clears it with <code>clear_media()</code> when there is none.</li>
+<li>The first such update sends <code>null</code> for the attributes the player never had; an update with the same media sends
+nothing.</li>
+</ul>
 <h2 id="commands"><a class="header" href="#commands">Commands</a></h2>
 <p>The handler gets a <code>MediaPlayerCommand</code>. The library parses it before the handler runs, and answers a missing or
 invalid parameter with a bad request (400): <code>volume</code> above 100, an unknown repeat mode, a seek without a position.</p>
