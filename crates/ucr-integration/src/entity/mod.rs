@@ -33,6 +33,7 @@ pub use self::cover::{
 };
 #[cfg(any(test, feature = "testing"))]
 pub use self::handle::ReportedUpdates;
+pub(crate) use self::handle::SharedHandler;
 pub use self::handle::{CommandHandler, EntityHandle};
 pub(crate) use self::handle::{add, add_media_player, add_voice_assistant};
 pub use self::ir_emitter::{IrEmitter, IrEmitterCommand, IrEmitterState, IrEmitterUpdate};
@@ -61,8 +62,8 @@ pub use self::webview::{
     Webview, WebviewAuth, WebviewButtonAction, WebviewCookie, WebviewFunction, WebviewKey,
     WebviewState, WebviewUpdate, WebviewUserAgent,
 };
-use crate::Text;
 use crate::protocol::entity::EntityDef;
+use crate::{ErrorCode, Text};
 
 /// The states every entity can have besides the ones of its kind.
 pub(crate) const UNAVAILABLE: &str = "UNAVAILABLE";
@@ -257,9 +258,23 @@ pub enum CommandError {
     /// The entity does not support the command (501).
     #[error("not implemented: {0}")]
     NotImplemented(String),
-    /// The device cannot be reached at the moment (503).
+    /// The command cannot be carried out at the moment (503). The generic answer: when the
+    /// entity belongs to a device that the driver reported as
+    /// [unreachable](crate::DeviceConnection::Unreachable) or as
+    /// [refusing the credentials](crate::DeviceConnection::Unauthorized), the library sends
+    /// the code of that connection with it, [`ErrorCode::DeviceUnreachable`] or
+    /// [`ErrorCode::DeviceUnauthorized`].
     #[error("service unavailable: {0}")]
     ServiceUnavailable(String),
+    /// The device behind the entity cannot be reached (503, `DEVICE_UNREACHABLE`), whatever
+    /// the driver reported as the connection of its device: for a device behind a bridge that
+    /// is connected, for example.
+    #[error("device unreachable: {0}")]
+    DeviceUnreachable(String),
+    /// The device behind the entity refused the credentials of the driver (503,
+    /// `DEVICE_UNAUTHORIZED`).
+    #[error("device unauthorized: {0}")]
+    DeviceUnauthorized(String),
     /// The command failed for another reason (500).
     #[error("{0}")]
     Failed(String),
@@ -269,27 +284,32 @@ impl CommandError {
     /// The status code of the response the Remote gets, such as 503 for
     /// [`ServiceUnavailable`](Self::ServiceUnavailable).
     pub fn status(&self) -> u16 {
-        match self {
-            Self::BadRequest(_) => 400,
-            Self::NotFound(_) => 404,
-            Self::Timeout => 408,
-            Self::Conflict(_) => 409,
-            Self::NotImplemented(_) => 501,
-            Self::ServiceUnavailable(_) => 503,
-            Self::Failed(_) => 500,
-        }
+        self.code().status()
     }
 
-    /// The error code of the response.
-    pub(crate) fn code(&self) -> &'static str {
+    /// The text code of the response the Remote gets, which names the reason next to the
+    /// status code, such as [`ErrorCode::DeviceUnreachable`] for
+    /// [`DeviceUnreachable`](Self::DeviceUnreachable).
+    ///
+    /// ```
+    /// use ucr_integration::ErrorCode;
+    /// use ucr_integration::entity::CommandError;
+    ///
+    /// let error = CommandError::ServiceUnavailable("the amplifier is in standby".into());
+    /// assert_eq!(error.code(), ErrorCode::ServiceUnavailable);
+    /// assert_eq!(error.status(), 503);
+    /// ```
+    pub fn code(&self) -> ErrorCode {
         match self {
-            Self::BadRequest(_) => "BAD_REQUEST",
-            Self::NotFound(_) => "NOT_FOUND",
-            Self::Timeout => "TIMEOUT",
-            Self::Conflict(_) => "CONFLICT",
-            Self::NotImplemented(_) => "NOT_IMPLEMENTED",
-            Self::ServiceUnavailable(_) => "SERVICE_UNAVAILABLE",
-            Self::Failed(_) => "INTERNAL_ERROR",
+            Self::BadRequest(_) => ErrorCode::BadRequest,
+            Self::NotFound(_) => ErrorCode::NotFound,
+            Self::Timeout => ErrorCode::Timeout,
+            Self::Conflict(_) => ErrorCode::Conflict,
+            Self::NotImplemented(_) => ErrorCode::NotImplemented,
+            Self::ServiceUnavailable(_) => ErrorCode::ServiceUnavailable,
+            Self::DeviceUnreachable(_) => ErrorCode::DeviceUnreachable,
+            Self::DeviceUnauthorized(_) => ErrorCode::DeviceUnauthorized,
+            Self::Failed(_) => ErrorCode::InternalError,
         }
     }
 
@@ -480,11 +500,23 @@ mod tests {
                 "SERVICE_UNAVAILABLE",
                 "service unavailable: x",
             ),
+            (
+                CommandError::DeviceUnreachable("x".into()),
+                503,
+                "DEVICE_UNREACHABLE",
+                "device unreachable: x",
+            ),
+            (
+                CommandError::DeviceUnauthorized("x".into()),
+                503,
+                "DEVICE_UNAUTHORIZED",
+                "device unauthorized: x",
+            ),
             (CommandError::Failed("x".into()), 500, "INTERNAL_ERROR", "x"),
         ];
         for (error, status, code, text) in errors {
             assert_eq!(error.status(), status);
-            assert_eq!(error.code(), code);
+            assert_eq!(error.code().as_str(), code);
             assert_eq!(error.to_string(), text);
         }
     }

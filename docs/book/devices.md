@@ -14,6 +14,8 @@ The examples:
   a device reached over WebSocket, kept connected by a supervisor.
 - [devices](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/devices.rs):
   several devices from a `DeviceStore`, which the setup fills.
+- [hub](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs):
+  a hub, whose entities are known only after the driver has connected. See [Hubs](hubs.md).
 
 ## What a device is
 
@@ -72,7 +74,8 @@ fails with `Error::UnknownDevice`, and `set_connection` does nothing.
 
 A device is *wanted* while at least one Remote is connected, is not in standby, has not asked the driver to disconnect,
 and is subscribed to at least one entity of the device. A driver that connects only while its device is wanted saves
-the battery of the device and of the Remote.
+the battery of the device and of the Remote. A [hub](hubs.md) needs no subscription: it is wanted while such a Remote is
+connected, also before it has entities.
 
 `DeviceHandle::wanted()` returns a `Wanted`:
 
@@ -82,8 +85,9 @@ the battery of the device and of the Remote.
 | `wait_for(value)` | waits until the device is wanted, or not wanted; returns at once if it is so already |
 | `changed()` | waits until the value changes, and returns the new value |
 | `woken()` | waits until a Remote starts to use the device |
+| `released()` | waits until the device stops being wanted, also when it is wanted again by now |
 
-All three waits fail with `Error::Stopped` when the device was removed or the driver stopped. The example `device`
+All four waits fail with `Error::Stopped` when the device was removed or the driver stopped. The example `device`
 connects and disconnects with `wait_for`:
 
 ```rust
@@ -118,6 +122,14 @@ before it.
 
 Keep the work on each wake short: it comes more often than only after standby.
 
+`released()` is the other half: it fires each time the device stops being wanted, and is not lost when the device is
+wanted again before the driver looked. That matters for a driver that runs on the Remote: it is suspended with the
+Remote. The system can suspend it before it has read `enter_standby`, and when it goes on, it finds `enter_standby` and
+`exit_standby` in its socket at once. For `changed()`, the device was wanted all the time. But the device has likely
+closed the connection meanwhile, and the driver's own timers did not count the time of the suspend. A driver that
+connects only while its device is wanted closes the connection at each `released()` and connects again. The supervisor
+does that.
+
 A clone of `Wanted` remembers on its own what it has seen. To wait for a change and a wake in one `select!`, wait on two
 clones. The value and the wakes change in one step, so a clone that sees the device wanted also sees the wake that came
 with it:
@@ -148,9 +160,10 @@ the entities, and nothing else:
 | `DeviceConnection` | Meaning | The entities |
 | --- | --- | --- |
 | `Disconnected` | not connected, on purpose: nobody uses the device. A new device is in this state | keep the state they had |
-| `Connecting` | the driver connects | stay as they were: unavailable after `Unreachable`, else with their state |
+| `Connecting` | the driver connects | stay as they were: unavailable after `Unreachable` or `Unauthorized`, else with their state |
 | `Connected` | the driver is connected | show their state |
 | `Unreachable` | the driver can't reach the device | are shown as unavailable |
+| `Unauthorized` | the device refused the credentials of the driver | are shown as unavailable |
 
 While a device is unavailable, the library keeps the attributes its entities report and shows them when the device is
 back. Setting the connection the device has already does nothing.
@@ -161,20 +174,30 @@ that connects at once doesn't make its entities unavailable for a moment each ti
 An entity can also report `Unavailable` as its own state while its device is connected: for example a zone of a
 receiver that is switched off at the mains.
 
+`Unreachable` and `Unauthorized` look the same on a Remote today. They differ in what an error tells: when a command
+handler answers `CommandError::ServiceUnavailable` for an entity of such a device, the library sends the text code
+`DEVICE_UNREACHABLE` or `DEVICE_UNAUTHORIZED` with it, see [Errors](entities.md#errors).
+
 **A command waits while its device connects.** A button press that wakes a Remote from standby sends its command
 before the Remote says it is awake. The library ends the standby, the device becomes wanted, and the driver starts to
 connect, but the command would reach the handler before the connection is there. So the library holds a command while
 the connection of its device is being made: the driver has reported a connection of the device before, the device is
 not `Connected`, and it is `Connecting` while a Remote uses it, or the command woke it. The handler gets the command
 once the driver reports another state than `Connecting`, or when the wait has run out, and answers as always. The
-later commands of the device wait behind it, in order.
+later commands of the device wait behind it, in order. A device with a supervisor that was `Connected` when it stopped
+being wanted counts as not connected from then on, until the driver reports its connection again: the supervisor closes
+that connection and makes a new one, and the command waits for `Connected` or `Unreachable`, not for the `Disconnected`
+of the old connection. A device with a supervisor that is `Disconnected` while a Remote uses it is about to connect, and
+a command for it waits as well: the supervisor may not have had a turn yet, as when the command arrives together with
+`exit_standby`. A voice session of such a device waits only for the end of the released connection, see
+[Voice assistants](voice.md#limits).
 
 `IntegrationBuilder::connect_wait` sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
 timeout; zero turns it off. `DeviceHandle::set_connect_wait` sets it for one device, for one that takes longer to
 connect after a wake or one that shouldn't wait at all; `None` returns to the builder's value. A change applies to the
 commands that arrive after it. A wait over 1.5 seconds still carries out the command once the device connects, while
-the Remote may already show a timeout. The wait counts toward `command_timeout`. A device that is `Unreachable` or `Disconnected`
-without a wake, and a device whose driver never reports a connection, don't hold commands. A driver that reports
+the Remote may already show a timeout. The wait counts toward `command_timeout`. A device that is `Unreachable`, one that is
+`Disconnected` without a wake or a supervisor, and a device whose driver never reports a connection, don't hold commands. A driver that reports
 `Connecting` must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
 time.
 
@@ -227,26 +250,39 @@ error when the device can't be reached or refused the credentials:
 
 | `ConnectError` | The supervisor |
 | --- | --- |
-| `Unreachable(reason)` | tries again after a delay |
-| `Unauthorized(reason)` | doesn't try again by itself, only at a wake or `retry` |
+| `Unreachable(reason)` | reports `Unreachable` and tries again after a delay |
+| `Unauthorized(reason)` | reports `Unauthorized` and doesn't try again by itself, only at a wake after the rejection or a `retry` |
+
+Each attempt with refused credentials is a failed login on the device, and some devices block an address after a
+number of them. So a wake that came while the refused attempt ran doesn't count, as the `connect` that a Remote sends
+right after it woke up. A `retry` during the attempt does: call it when the driver got new credentials.
 
 The `Link` of one connection:
 
 | Method of `Link` | What it does |
 | --- | --- |
 | `connected()` | tells that the connection is up: the device is `Connected` from now on |
-| `released()` | waits until the connection is not needed anymore: no Remote uses the device, the device was removed, or the driver stops. Close the connection and return |
+| `released()` | waits until the connection is not needed anymore: no Remote uses the device, the device was removed, or the driver stops. Close the connection and return. Each standby of the last Remote that uses the device releases the connection, also when the Remote woke up before the function looked, as `Wanted::released` |
 | `woken()` | waits until a Remote starts to use the device, as `Wanted::woken`. The wake that led to this connection doesn't count |
 | `device()` | the `DeviceHandle` |
 
-The function has five seconds to return after `released()` (`Supervisor::release_grace`); then it is ended. A function
-that has not called `connected()` yet is ended at once: it has no connection to close.
+The function has five seconds to return after `released()` (`Supervisor::release_grace`); then it is ended. Once a
+Remote wants the device again, at most 250 milliseconds of it are left: a connection that doesn't close at once is
+likely dead, and the Remote waits for the next one. A function that has not called `connected()` yet is ended at once:
+it has no connection to close. The supervisor waits until a function it ended has stopped, before it reports the
+connection and before it calls the function again: two connect functions of one device never run at a time. A function
+that blocks its thread instead of awaiting holds the supervisor up.
+
+A command that arrives after the release, as the button press that wakes the Remote, doesn't reach the released
+connection. It waits for the next one, within the connect wait (see "A command waits while its device connects" above). This holds only for a device with a
+supervisor: a driver without one may keep its connection over a standby.
 
 What the supervisor reports:
 
 - `Connecting` while an attempt runs;
 - `Connected` from `Link::connected` on;
-- `Unreachable` after an attempt failed, and while it waits for the next one;
+- `Unreachable` after an attempt failed, and while it waits for the next one; `Unauthorized` after the device refused
+  the credentials;
 - `Disconnected` after the function closed a connection because no Remote uses the device.
 
 The device state of the driver is not touched.
@@ -263,7 +299,7 @@ full delay as well. After a connection that was up, it counts from its end.
 | `policy(policy)` | `RetryPolicy::default()` | the whole retry policy: the delays, the growth factor, the jitter and the stable uptime, see below |
 | `backoff(initial, max)` | 500 ms, 30 s | the delay before the second attempt, and the longest delay. Below 50 ms counts as 50 ms |
 | `stable_after(uptime)` | 30 s | how long a connection has to be up for the delays to start over when it ends |
-| `release_grace(grace)` | 5 s | how long the function has to return after `released()` |
+| `release_grace(grace)` | 5 s | how long the function has to return after `released()`; 250 ms at most once a Remote wants the device again |
 
 `backoff` and `stable_after` change only their own parameters of the policy set so far; a `policy` set after them
 replaces the whole policy. For a growth factor of three, for example:
@@ -281,6 +317,17 @@ attempt fails, the next one follows at once. A connect function that waits long 
 `run` returns a `SupervisorHandle`. Its `retry()` makes the next attempt at once and starts the delays over: for a
 driver that has reason to believe the device is back, or that got new credentials. A retry while an attempt runs makes
 the attempt after it at once, if one is needed. Dropping the handle doesn't end the supervisor.
+
+Its `set_policy(policy)` replaces the retry policy while the supervisor runs, for a driver whose user changed the delays
+in the setup flow. The policy applies from the next time an attempt or a connection ends: whether the connection was
+stable, and how long the next delay is. A delay that runs already is kept; call `retry()` as well for the next attempt
+at once. The count of failed attempts stays, and a connection that is up is not touched:
+
+```rust,ignore
+// After the setup flow saved new delays.
+supervisor.set_policy(RetryPolicy::default().with_backoff(config.initial, config.max));
+supervisor.retry();
+```
 
 The supervisor ends when the device is removed or the driver stops. A connect function that panics counts as a failed
 attempt. This needs unwinding: with `panic = "abort"` in the driver's profile, the driver ends instead.

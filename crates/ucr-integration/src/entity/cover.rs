@@ -123,7 +123,9 @@ pub enum CoverState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoverUpdate {
     state: Option<CoverState>,
-    position: Option<u8>,
+    // `Some(None)` withdraws the attribute.
+    position: Option<Option<u8>>,
+    tilt_position: Option<Option<u8>>,
 }
 
 impl CoverUpdate {
@@ -143,7 +145,33 @@ impl CoverUpdate {
     /// 100.
     #[must_use]
     pub fn position(mut self, percent: u8) -> Self {
-        self.position = Some(percent.min(100));
+        self.position = Some(Some(percent.min(100)));
+        self
+    }
+
+    /// Withdraws the position: the Remote no longer shows one, such as for a cover that does
+    /// not know it.
+    #[must_use]
+    pub fn no_position(mut self) -> Self {
+        self.position = Some(None);
+        self
+    }
+
+    /// Sets the tilt position in percent: 0 is no tilt, 100 the most. Larger values are
+    /// reported as 100.
+    ///
+    /// The Integration API marks tilt as planned: a Remote may not show it yet, and the
+    /// library has no tilt feature or command.
+    #[must_use]
+    pub fn tilt_position(mut self, percent: u8) -> Self {
+        self.tilt_position = Some(Some(percent.min(100)));
+        self
+    }
+
+    /// Withdraws the tilt position.
+    #[must_use]
+    pub fn no_tilt_position(mut self) -> Self {
+        self.tilt_position = Some(None);
         self
     }
 }
@@ -225,6 +253,10 @@ impl EntityKind for Cover {
             let attribute = uc_api::CoverAttribute::Position.as_ref();
             attributes.insert(attribute.to_owned(), position.into());
         }
+        if let Some(tilt) = update.tilt_position {
+            let attribute = uc_api::CoverAttribute::TiltPosition.as_ref();
+            attributes.insert(attribute.to_owned(), tilt.into());
+        }
         attributes
     }
 }
@@ -276,6 +308,18 @@ mod tests {
         assert_eq!(
             attributes(CoverUpdate::new().state(CoverState::Opening).position(130)),
             json!({ "state": "OPENING", "position": 100 })
+        );
+        assert_eq!(
+            attributes(CoverUpdate::new().position(50).no_position()),
+            json!({ "position": null })
+        );
+        assert_eq!(
+            attributes(CoverUpdate::new().tilt_position(130)),
+            json!({ "tilt_position": 100 })
+        );
+        assert_eq!(
+            attributes(CoverUpdate::new().tilt_position(30).no_tilt_position()),
+            json!({ "tilt_position": null })
         );
         for (state, name) in [
             (CoverState::Open, "OPEN"),

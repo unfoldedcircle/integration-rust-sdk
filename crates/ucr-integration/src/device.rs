@@ -35,6 +35,12 @@ pub enum DeviceConnection {
     Disconnected,
     /// The driver cannot reach the device. Its entities are shown as unavailable.
     Unreachable,
+    /// The device refused the credentials of the driver. Its entities are shown as
+    /// unavailable, as for [`Unreachable`](Self::Unreachable); an error tells a Remote the
+    /// difference with its [code](crate::ErrorCode::DeviceUnauthorized). The
+    /// [`Supervisor`](crate::supervisor::Supervisor) reports it after
+    /// [`ConnectError::Unauthorized`](crate::supervisor::ConnectError::Unauthorized).
+    Unauthorized,
 }
 
 impl DeviceConnection {
@@ -44,8 +50,23 @@ impl DeviceConnection {
     pub(crate) fn hides_entities(self, hidden_before: bool) -> bool {
         match self {
             Self::Connecting => hidden_before,
-            Self::Unreachable => true,
+            Self::Unreachable | Self::Unauthorized => true,
             Self::Connected | Self::Disconnected => false,
+        }
+    }
+
+    /// Whether the driver cannot use the device: it cannot reach it, or was refused.
+    pub(crate) fn failed(self) -> bool {
+        matches!(self, Self::Unreachable | Self::Unauthorized)
+    }
+
+    /// The reason an error names for a device in this connection, if the device cannot be
+    /// used.
+    pub(crate) fn error_code(self) -> Option<crate::ErrorCode> {
+        match self {
+            Self::Unreachable => Some(crate::ErrorCode::DeviceUnreachable),
+            Self::Unauthorized => Some(crate::ErrorCode::DeviceUnauthorized),
+            Self::Connected | Self::Connecting | Self::Disconnected => None,
         }
     }
 }
@@ -56,7 +77,8 @@ impl DeviceConnection {
 /// A device groups entities. The driver tells the library whether it is connected to the device,
 /// and the library does the rest:
 ///
-/// - While the device is [unreachable](DeviceConnection::Unreachable), and while it
+/// - While the device is [unreachable](DeviceConnection::Unreachable) or
+///   [refused the credentials](DeviceConnection::Unauthorized), and while it
 ///   [connects](DeviceConnection::Connecting) again after that, Remotes see its entities as
 ///   unavailable. The attributes of the entities are kept and shown again when the device is
 ///   back. A device that connects after it was connected or disconnected keeps the states of
@@ -147,8 +169,28 @@ impl DeviceHandle {
         self.wanted.has_changed().is_err()
     }
 
+    /// Whether the device of this handle was removed.
+    pub(crate) fn is_removed(&self) -> bool {
+        self.removed()
+    }
+
+    /// Which device of its id the handle belongs to.
+    pub(crate) fn instance(&self) -> Instance {
+        self.instance
+    }
+
+    /// The queue of the engine.
+    pub(crate) fn commands(&self) -> &mpsc::Sender<Command> {
+        &self.commands
+    }
+
+    /// The lane that executes the commands of the entities of the device.
+    pub(crate) fn lane(&self) -> &Lane {
+        &self.lane
+    }
+
     /// The device for an entity to add, unless the device was removed.
-    fn device(&self) -> Result<Option<(String, Instance)>, Error> {
+    pub(crate) fn device(&self) -> Result<Option<(String, Instance)>, Error> {
         if self.commands.is_closed() {
             Err(Error::Stopped)
         } else if self.removed() {
@@ -233,6 +275,23 @@ impl DeviceHandle {
             .map_err(|_| Error::Stopped)
     }
 
+    /// Tells the library that a supervisor keeps the device connected: it closes the connection
+    /// whenever the device stops being wanted, and connects it while it is wanted. A command
+    /// that arrives after such a release waits for the next connection instead of using the
+    /// old one, and so does a command for a device that is wanted and disconnected.
+    pub(crate) async fn supervise(&self) -> Result<(), Error> {
+        if self.removed() && !self.commands.is_closed() {
+            return Ok(());
+        }
+        self.commands
+            .send(Command::Input(Input::Supervise {
+                device: self.id.to_string(),
+                instance: self.instance,
+            }))
+            .await
+            .map_err(|_| Error::Stopped)
+    }
+
     /// Sets how long a command for an entity of this device waits for the device to connect,
     /// in place of [`IntegrationBuilder::connect_wait`](crate::IntegrationBuilder::connect_wait).
     /// `None` returns to the builder's value; zero turns the wait off for this device. A wait
@@ -264,8 +323,9 @@ impl DeviceHandle {
     ///
     /// A device is wanted while at least one Remote is connected, not in standby, has not asked
     /// the driver to disconnect, and is subscribed to at least one entity of the device. A
-    /// driver that connects to its device only while it is wanted saves the battery of the
-    /// device and of the Remote.
+    /// [hub](crate::hub) needs no subscription: it is wanted while such a Remote is connected,
+    /// also without entities. A driver that connects to its device only while it is wanted
+    /// saves the battery of the device and of the Remote.
     ///
     /// [`Wanted::woken`] tells each time a Remote starts to use the device, which is the
     /// moment to connect to it again or to read its state again.
@@ -315,6 +375,8 @@ pub(crate) struct Use {
     pub(crate) wanted: bool,
     /// How often a Remote started to use the device.
     pub(crate) wakes: u64,
+    /// How often the device stopped being wanted.
+    pub(crate) releases: u64,
 }
 
 /// Whether a Remote uses a device at the moment. Returned by [`DeviceHandle::wanted`].
@@ -353,7 +415,8 @@ impl Wanted {
     /// change since [`DeviceHandle::wanted`] was called.
     ///
     /// A value that changes and changes back before anyone looked is no change. To learn
-    /// that a Remote came back, wait for [`woken`](Self::woken).
+    /// that a Remote came back, wait for [`woken`](Self::woken); that the device was not
+    /// wanted for a moment, wait for [`released`](Self::released).
     ///
     /// # Errors
     ///
@@ -392,6 +455,28 @@ impl Wanted {
         let seen = self.seen.wakes;
         let woken = self.device.wait_for(|device| device.wakes != seen).await;
         self.seen.wakes = woken.map_err(|_| Error::Stopped)?.wakes;
+        Ok(())
+    }
+
+    /// Waits until the device stops being wanted: the last Remote that used it went to
+    /// standby, asked to disconnect, closed its connection or unsubscribed. Returns at once if
+    /// that happened since the last call, or since [`DeviceHandle::wanted`] was called, also
+    /// when the device is wanted again by now.
+    ///
+    /// A driver that runs on the Remote is suspended with it, and can find `enter_standby`
+    /// and `exit_standby` in its socket at once when it goes on. The value of the device is
+    /// then wanted before and after, and [`changed`](Self::changed) sees no change. This does
+    /// not miss it: the connection to the device is likely dead after the suspend, and the
+    /// moment to close it and connect again. The [`Supervisor`](crate::supervisor::Supervisor)
+    /// does this.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Stopped`] if the device was removed or the driver is not running anymore.
+    pub async fn released(&mut self) -> Result<(), Error> {
+        let seen = self.seen.releases;
+        let released = self.device.wait_for(|device| device.releases != seen).await;
+        self.seen.releases = released.map_err(|_| Error::Stopped)?.releases;
         Ok(())
     }
 }

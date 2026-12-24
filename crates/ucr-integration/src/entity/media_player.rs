@@ -504,10 +504,38 @@ impl PlayAction {
 ///
 /// let stopped = MediaPlayerUpdate::new().state(MediaPlayerState::On).clear_media();
 /// ```
+///
+/// For a device that reports the whole media with each change,
+/// [`replace_media`](Self::replace_media) clears what the update does not give.
+///
+/// ```
+/// use ucr_integration::entity::{MediaPlayerState, MediaPlayerUpdate};
+///
+/// // The next track has no album: the album of the track before is cleared.
+/// let next = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+///     .replace_media()
+///     .title("Freddie Freeloader")
+///     .artist("Miles Davis")
+///     .position(0);
+/// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MediaPlayerUpdate {
     attributes: Map<String, Value>,
+    /// Whether the media information the update does not give is cleared.
+    replace_media: bool,
 }
+
+/// The media information that [`MediaPlayerUpdate::replace_media`] replaces, besides the
+/// position and its time.
+const REPLACED_MEDIA: [Attribute; 7] = [
+    Attribute::MediaDuration,
+    Attribute::MediaTitle,
+    Attribute::MediaArtist,
+    Attribute::MediaAlbum,
+    Attribute::MediaPlaylist,
+    Attribute::MediaId,
+    Attribute::MediaType,
+];
 
 impl MediaPlayerUpdate {
     /// An update that changes nothing yet.
@@ -553,6 +581,28 @@ impl MediaPlayerUpdate {
         ])
     }
 
+    /// Replaces the media information: what the update gives of it is set, everything else of
+    /// it is cleared, whatever the order of the calls. For a device that reports the whole
+    /// media with each change, so that the artist of the track before does not stay when the
+    /// next track has none.
+    ///
+    /// The media information is the title, artist, album and playlist, the id and type, the
+    /// duration, and the position with its time. A position without its time keeps the rule
+    /// of [`position`](Self::position): the library adds the time when the position or the
+    /// state changed. A time that a clear such as [`clear_media`](Self::clear_media) left in
+    /// the update counts as not given then. Without a position, both are cleared.
+    ///
+    /// The images are not part of it: they stay as they are, also when the update sets none.
+    /// They often come later than the rest, from the `PlayerArtwork` of the feature `artwork`
+    /// or from a driver that loads them. A
+    /// driver that sets [`image_url`](Self::image_url) itself clears it when the media has
+    /// none, with [`clear_media`](Self::clear_media) or by setting the image of the new media.
+    #[must_use]
+    pub fn replace_media(mut self) -> Self {
+        self.replace_media = true;
+        self
+    }
+
     /// Clears the position and its time, so that the Remote stops counting, such as for a
     /// live stream.
     #[must_use]
@@ -564,6 +614,54 @@ impl MediaPlayerUpdate {
     #[must_use]
     pub fn clear_duration(self) -> Self {
         self.clear(&[Attribute::MediaDuration])
+    }
+
+    /// Clears the volume, such as for a player that does not report it at the moment.
+    #[must_use]
+    pub fn clear_volume(self) -> Self {
+        self.clear(&[Attribute::Volume])
+    }
+
+    /// Clears whether the player is muted.
+    #[must_use]
+    pub fn clear_muted(self) -> Self {
+        self.clear(&[Attribute::Muted])
+    }
+
+    /// Clears the repeat mode.
+    #[must_use]
+    pub fn clear_repeat(self) -> Self {
+        self.clear(&[Attribute::Repeat])
+    }
+
+    /// Clears whether the player shuffles.
+    #[must_use]
+    pub fn clear_shuffle(self) -> Self {
+        self.clear(&[Attribute::Shuffle])
+    }
+
+    /// Clears the source.
+    #[must_use]
+    pub fn clear_source(self) -> Self {
+        self.clear(&[Attribute::Source])
+    }
+
+    /// Clears the list of sources.
+    #[must_use]
+    pub fn clear_source_list(self) -> Self {
+        self.clear(&[Attribute::SourceList])
+    }
+
+    /// Clears the sound mode.
+    #[must_use]
+    pub fn clear_sound_mode(self) -> Self {
+        self.clear(&[Attribute::SoundMode])
+    }
+
+    /// Clears the list of sound modes.
+    #[must_use]
+    pub fn clear_sound_mode_list(self) -> Self {
+        self.clear(&[Attribute::SoundModeList])
     }
 
     /// Sets the state.
@@ -1303,7 +1401,31 @@ impl EntityKind for MediaPlayer {
     }
 
     fn attributes(update: Self::Update) -> Map<String, Value> {
-        update.attributes
+        let mut attributes = update.attributes;
+        if update.replace_media {
+            clear_missing_media(&mut attributes);
+        }
+        attributes
+    }
+}
+
+/// Clears the media information the attributes do not give, for
+/// [`MediaPlayerUpdate::replace_media`].
+fn clear_missing_media(attributes: &mut Map<String, Value>) {
+    let name = |attribute: Attribute| attribute.as_ref().to_owned();
+    for attribute in REPLACED_MEDIA {
+        attributes.entry(name(attribute)).or_insert(Value::Null);
+    }
+    let updated_at = name(Attribute::MediaPositionUpdatedAt);
+    let position = name(Attribute::MediaPosition);
+    if attributes.get(&position).is_some_and(Value::is_number) {
+        // The engine adds the time of a position without one.
+        if attributes.get(&updated_at).is_some_and(Value::is_null) {
+            attributes.remove(&updated_at);
+        }
+    } else {
+        attributes.insert(position, Value::Null);
+        attributes.insert(updated_at, Value::Null);
     }
 }
 
@@ -1444,6 +1566,99 @@ mod tests {
     }
 
     #[test]
+    fn replacing_media_clears_what_is_not_given() {
+        let attributes = |update: MediaPlayerUpdate| Value::Object(MediaPlayer::attributes(update));
+        let cleared = json!({
+            "media_duration": null, "media_title": null, "media_artist": null,
+            "media_album": null, "media_playlist": null, "media_id": null, "media_type": null
+        });
+        let with = |extra: Value| {
+            let mut expected = cleared.as_object().unwrap().clone();
+            expected.extend(extra.as_object().unwrap().clone());
+            Value::Object(expected)
+        };
+
+        // A position without its time: the time is left to the library, in any order.
+        let next = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+            .title("B")
+            .replace_media()
+            .position(30);
+        let expected =
+            with(json!({ "state": "PLAYING", "media_title": "B", "media_position": 30 }));
+        assert_eq!(attributes(next), expected);
+        let first = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+            .replace_media()
+            .title("B")
+            .position(30);
+        assert_eq!(attributes(first), expected);
+
+        // Also after a clear that set the time to null.
+        let after_clear = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+            .replace_media()
+            .clear_media()
+            .title("B")
+            .position(30);
+        let images = json!({
+            "media_image_url": null, "media_image_url_small": null,
+            "media_image_url_medium": null, "media_image_url_large": null
+        });
+        let mut expected = expected.as_object().unwrap().clone();
+        expected.extend(images.as_object().unwrap().clone());
+        assert_eq!(attributes(after_clear), Value::Object(expected));
+
+        // A position with its time keeps both.
+        let at = "2026-12-24T10:00:00.000Z";
+        let timed = MediaPlayerUpdate::new()
+            .replace_media()
+            .position(30)
+            .position_updated_at(at);
+        assert_eq!(
+            attributes(timed),
+            with(json!({ "media_position": 30, "media_position_updated_at": at }))
+        );
+
+        // Without a position, both are cleared, also a time given alone.
+        for update in [
+            MediaPlayerUpdate::new().replace_media(),
+            MediaPlayerUpdate::new()
+                .replace_media()
+                .position_updated_at(at),
+        ] {
+            assert_eq!(
+                attributes(update),
+                with(json!({ "media_position": null, "media_position_updated_at": null }))
+            );
+        }
+
+        // What is given stays, the images and the rest of the player are not touched.
+        let full = MediaPlayerUpdate::new()
+            .volume(20)
+            .image_url("http://image")
+            .duration(300)
+            .artist("A")
+            .album("C")
+            .playlist("P")
+            .media_id("id")
+            .media_type("MUSIC")
+            .replace_media();
+        assert_eq!(
+            attributes(full),
+            json!({
+                "volume": 20, "media_image_url": "http://image", "media_duration": 300,
+                "media_title": null, "media_artist": "A", "media_album": "C",
+                "media_playlist": "P", "media_id": "id", "media_type": "MUSIC",
+                "media_position": null, "media_position_updated_at": null
+            })
+        );
+
+        // Without `replace_media` nothing is added.
+        assert_eq!(
+            attributes(MediaPlayerUpdate::new().title("B")),
+            json!({ "media_title": "B" })
+        );
+    }
+
+    #[test]
     fn clearing_media() {
         let attributes = |update: MediaPlayerUpdate| Value::Object(MediaPlayer::attributes(update));
         assert_eq!(
@@ -1468,6 +1683,28 @@ mod tests {
                 "media_playlist": null, "media_id": null, "media_type": null,
                 "media_image_url": null, "media_image_url_small": null,
                 "media_image_url_medium": null, "media_image_url_large": null
+            })
+        );
+        // A position set after `clear_media` keeps the time cleared, as before (#239).
+        let cleared = MediaPlayerUpdate::new().clear_media().position(30);
+        assert_eq!(
+            attributes(cleared)["media_position_updated_at"],
+            Value::Null
+        );
+        let withdrawn = MediaPlayerUpdate::new()
+            .clear_volume()
+            .clear_muted()
+            .clear_repeat()
+            .clear_shuffle()
+            .clear_source()
+            .clear_source_list()
+            .clear_sound_mode()
+            .clear_sound_mode_list();
+        assert_eq!(
+            attributes(withdrawn),
+            json!({
+                "volume": null, "muted": null, "repeat": null, "shuffle": null,
+                "source": null, "source_list": null, "sound_mode": null, "sound_mode_list": null
             })
         );
     }

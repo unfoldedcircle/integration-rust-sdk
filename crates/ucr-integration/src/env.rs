@@ -1,7 +1,10 @@
 //! The settings a driver takes from environment variables.
 
+use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
+
+use tracing::error;
 
 use crate::{Error, MessageTracing};
 
@@ -9,6 +12,8 @@ use crate::{Error, MessageTracing};
 const INTERFACE: &str = "UC_INTEGRATION_INTERFACE";
 /// The port to listen on. Set by the Remote for a driver it runs.
 const PORT: &str = "UC_INTEGRATION_HTTP_PORT";
+/// The token Remotes must authenticate with.
+const TOKEN: &str = "UC_INTEGRATION_WEBSOCKET_TOKEN";
 /// Which messages to trace: `in`, `out` or `all`.
 const MSG_TRACING: &str = "UC_API_MSG_TRACING";
 /// `true` or `1`: do not advertise the driver with mDNS.
@@ -29,6 +34,7 @@ const ARTWORK_BASE_URL: &str = "UC_ARTWORK_BASE_URL";
 pub(crate) struct Environment {
     pub(crate) address: Option<IpAddr>,
     pub(crate) port: Option<u16>,
+    pub(crate) token: Option<Secret>,
     pub(crate) tracing: Option<MessageTracing>,
     pub(crate) mdns_disabled: bool,
     // Read where the driver is advertised.
@@ -41,6 +47,16 @@ pub(crate) struct Environment {
     /// Checked, without a slash at the end.
     #[cfg(feature = "artwork")]
     pub(crate) artwork_base_url: Option<String>,
+}
+
+/// A value that its `Debug` output does not show.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Secret(pub(crate) String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
+    }
 }
 
 impl Environment {
@@ -69,12 +85,17 @@ impl Environment {
             _ => MessageTracing::Off,
         });
         let mdns_disabled = var(DISABLE_MDNS).is_some_and(|v| v == "true" || v == "1");
-        let setup_timeout = var(SETUP_TIMEOUT)
-            .map(|value| match value.parse() {
-                Ok(seconds) => Ok(Duration::from_secs(seconds)),
-                Err(_) => Err(invalid(SETUP_TIMEOUT, value)),
-            })
-            .transpose()?;
+        // A wrong limit of the setup does not affect the running driver: it does not stop it.
+        let setup_timeout = var(SETUP_TIMEOUT).and_then(|value| match value.parse() {
+            Ok(seconds) => Some(Duration::from_secs(seconds)),
+            Err(_) => {
+                error!(
+                    variable = SETUP_TIMEOUT,
+                    value, "not a whole number of seconds: the setup timeout of the driver applies"
+                );
+                None
+            }
+        });
         #[cfg(feature = "artwork")]
         let artwork_cache_size_mb = var(ARTWORK_CACHE_SIZE)
             .map(|value| {
@@ -94,6 +115,7 @@ impl Environment {
         Ok(Self {
             address,
             port,
+            token: var(TOKEN).map(Secret),
             tracing,
             mdns_disabled,
             mdns_hostname: var(MDNS_HOSTNAME),
@@ -127,6 +149,7 @@ mod tests {
             (MSG_TRACING, ""),
             (MDNS_HOSTNAME, ""),
             (SETUP_TIMEOUT, ""),
+            (TOKEN, ""),
         ];
         assert_eq!(read(&empty).unwrap(), Environment::default());
     }
@@ -141,13 +164,7 @@ mod tests {
             Some("::1".parse().unwrap())
         );
 
-        let invalid = [
-            (PORT, "abc"),
-            (PORT, "70000"),
-            (INTERFACE, "wlan0"),
-            (SETUP_TIMEOUT, "5m"),
-            (SETUP_TIMEOUT, "-1"),
-        ];
+        let invalid = [(PORT, "abc"), (PORT, "70000"), (INTERFACE, "wlan0")];
         for (name, value) in invalid {
             let error = read(&[(name, value)]).unwrap_err();
             assert!(
@@ -156,6 +173,14 @@ mod tests {
             );
             assert!(error.to_string().contains(name), "{error}");
         }
+    }
+
+    #[test]
+    fn token() {
+        let env = read(&[(TOKEN, "s3cret")]).unwrap();
+        assert_eq!(env.token, Some(Secret("s3cret".to_owned())));
+        // The value is not shown.
+        assert!(!format!("{env:?}").contains("s3cret"));
     }
 
     #[test]
@@ -224,5 +249,36 @@ mod tests {
         let timeout = |value| read(&[(SETUP_TIMEOUT, value)]).unwrap().setup_timeout;
         assert_eq!(timeout("600"), Some(Duration::from_secs(600)));
         assert_eq!(timeout("0"), Some(Duration::ZERO));
+        // A value that is not a whole number of seconds is left out: the driver's limit applies.
+        for value in ["5m", "-1", "1.5", "lots"] {
+            assert_eq!(timeout(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn an_invalid_setup_timeout_is_logged() {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            read(&[(SETUP_TIMEOUT, "5m")]).unwrap();
+        });
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("ERROR"), "{log}");
+        assert!(log.contains(SETUP_TIMEOUT) && log.contains("5m"), "{log}");
     }
 }

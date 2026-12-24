@@ -133,6 +133,20 @@ removed is ignored.
 
 Report what the device confirms, not what was commanded: the Remote shows what the entity reports.
 
+An attribute that is not set in an update keeps its value. When the device no longer gives one, such as the brightness
+of a light that is off, withdraw it: the update sends `null`, and the Remote no longer shows a value.
+
+| Update | Withdraws |
+| --- | --- |
+| `LightUpdate` | `no_brightness()`, `no_color()` (hue and saturation), `no_color_temperature()` |
+| `CoverUpdate` | `no_position()`, `no_tilt_position()` |
+| `ClimateUpdate` | `no_current_temperature()`, `no_target_temperature()` |
+| `SelectUpdate` | `no_current_option()`, `no_options()` |
+| `SensorUpdate`, `NumberUpdate` | `no_value()` |
+| `MediaPlayerUpdate` | the `clear_` methods, see [Clearing attributes](media-players.md#clearing-attributes) |
+
+A value set after the withdrawal in the same update is kept.
+
 The position of a media player has rules of its own: see the documentation of `MediaPlayerUpdate::position` and
 [Media position](porting.md#media-position-report-jumps-not-seconds) in the porting guide.
 
@@ -217,8 +231,20 @@ text:
 | `Timeout` | 408 | the device did not answer in time |
 | `Conflict(text)` | 409 | the command conflicts with one that is running |
 | `NotImplemented(text)` | 501 | the entity does not support the command |
-| `ServiceUnavailable(text)` | 503 | the device cannot be reached at the moment |
+| `ServiceUnavailable(text)` | 503 | the command cannot be carried out at the moment |
+| `DeviceUnreachable(text)` | 503 | the device behind the entity cannot be reached |
+| `DeviceUnauthorized(text)` | 503 | the device behind the entity refused the credentials of the driver |
 | `Failed(text)` | 500 | the command failed for another reason |
+
+Next to the status code, the response has a text code that names the reason, such as `SERVICE_UNAVAILABLE`.
+`CommandError::code()` returns it as an `ErrorCode`, and `ErrorCode::status()` the status code it belongs to. A client
+that does not know a text code acts on the status code.
+
+`ServiceUnavailable` is the generic answer. When the entity belongs to a [device](devices.md) that the driver reported
+as `Unreachable` or `Unauthorized`, the library sends the code of that connection with it: `DEVICE_UNREACHABLE` or
+`DEVICE_UNAUTHORIZED`. So a handler that answers "no connection" needs no more to tell the reason. Use
+`DeviceUnreachable` and `DeviceUnauthorized` to name the reason yourself, for a device behind a bridge that is
+connected for example. [Hubs](hubs.md#error-codes) has the whole list.
 
 A panic in a handler is caught: the Remote gets a 500, and the next command runs. This needs unwinding; with
 `panic = "abort"` the driver ends instead.
@@ -307,11 +333,14 @@ The example `long_command` sends a held command until its release, for a remote 
 
 | Method | What it does |
 | --- | --- |
-| `EntityHandle::redefine(entity)` | replaces the definition, for example after the device got new features; the attributes and the subscriptions stay |
+| `EntityHandle::redefine(entity)` | replaces the definition, for example after the device got new features; the attributes and the subscriptions stay. The definition the entity has already sends nothing |
 | `EntityHandle::remove()` | removes the entity; removing it again does nothing |
 | `DeviceHandle::remove()` | removes the device and all its entities |
 
 Remotes that support it are told. Others see a new definition when they request the available entities again.
+
+A driver whose entities come from a hub gives them as a list instead, in one step: `EntityList` adds, changes and
+removes what differs from the list, see [Hubs](hubs.md#the-list-of-entities).
 
 `redefine` takes an entity with the same id, or fails with `Error::InvalidEntity`; attributes set on it are not
 applied. After `remove`, a command that is running finishes, and the commands waiting behind it are answered as not
@@ -403,6 +432,9 @@ knows is offered every entity.
 | `VoiceAssistant` | `VoiceAssistant::entity(id, name)` | none, added with a `VoiceHandler` | `VoiceAssistantUpdate` |
 | `Webview` | `Webview::entity(id, name, url)` | none, use `NoCommands` | `WebviewUpdate` |
 | `Raw` | `Raw::entity(type, id, name)` | `RawCommand` | `RawUpdate` |
+
+A cover reports its tilt position with `CoverUpdate::tilt_position`. The Integration API marks tilt as planned: a
+Remote may not show it yet, and there is no tilt feature or command.
 
 ## Testing
 

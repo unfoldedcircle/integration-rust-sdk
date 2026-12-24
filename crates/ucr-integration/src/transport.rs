@@ -145,6 +145,12 @@ async fn accept(
                     }
                     let conn: ConnId = last_conn.fetch_add(1, Ordering::Relaxed) + 1;
                     let span = info_span!("conn", id = conn, %peer);
+                    // The messages are complete when they are written: without this, the
+                    // second of several messages of one step waits for the acknowledgement of
+                    // the first, which the Remote may delay by about 40 ms.
+                    if let Err(error) = stream.set_nodelay(true) {
+                        debug!(parent: &span, %error, "TCP_NODELAY cannot be set");
+                    }
                     #[cfg(feature = "artwork")]
                     let local = match stream.local_addr() {
                         Ok(local) => local,

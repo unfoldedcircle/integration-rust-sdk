@@ -43,13 +43,14 @@ impl Seen {
 async fn assistant(mut session: VoiceSession, seen: Seen) -> Result<(), VoiceError> {
     let audio = session.audio();
     seen.note(format!(
-        "start {} session={} {}Hz {:?} profile={:?} speech={}",
+        "start {} session={} {}Hz {:?} profile={:?} speech={} timeout={:?}",
         session.entity_id(),
         session.session_id(),
         audio.sample_rate,
         audio.sample_format,
         session.profile_id(),
-        session.wants_speech_response()
+        session.wants_speech_response(),
+        session.timeout()
     ));
     if session.profile_id() == Some("idle") {
         // An assistant that is not ready for audio yet, and not done either.
@@ -174,7 +175,8 @@ async fn a_voice_command_from_the_first_word_to_the_answer() {
         "session_id": 8,
         "audio_cfg": { "channels": 1, "sample_rate": 8000, "sample_format": "I16" },
         "speech_response": true,
-        "profile_id": "de"
+        "profile_id": "de",
+        "timeout": 12
     }));
     let response = remote.request("entity_command", command).await.unwrap();
     assert_eq!(
@@ -216,7 +218,7 @@ async fn a_voice_command_from_the_first_word_to_the_answer() {
     assert_eq!(
         seen.all(),
         [
-            "start voice.assistant session=8 8000Hz I16 profile=Some(\"de\") speech=true",
+            "start voice.assistant session=8 8000Hz I16 profile=Some(\"de\") speech=true timeout=12s",
             "chunk [7, 1]",
             "chunk [7, 2]",
             "chunk [7, 3]",

@@ -20,6 +20,7 @@ has its own port, so several can run at once:
 | [`device`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/device.rs) | 9093 | a device with two entities, connected only while a Remote uses one of them |
 | [`supervisor`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/supervisor.rs) | 9096 | a device that a supervisor keeps connected |
 | [`long_command`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/long_command.rs) | 9097 | a remote entity whose commands take a while |
+| [`hub`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs) | 9106 | a hub whose entities are known only after connecting |
 | [`media_browse`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/media_browse.rs) | 9098 | a media player whose library a Remote can browse and search |
 | [`voice`](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/voice.rs) | 9099 | a voice assistant that tells how much it heard |
 

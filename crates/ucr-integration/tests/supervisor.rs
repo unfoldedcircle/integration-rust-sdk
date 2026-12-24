@@ -10,8 +10,11 @@ use common::Driver;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use ucr_integration::DeviceHandle;
-use ucr_integration::entity::{CommandError, EntityHandle, Switch, SwitchCommand, SwitchState};
+use ucr_integration::entity::{
+    CommandError, EntityHandle, Switch, SwitchCommand, SwitchState, VoiceAssistant,
+};
 use ucr_integration::supervisor::{ConnectError, Link, RetryPolicy, Supervisor};
+use ucr_integration::voice::VoiceError;
 use ucr_integration_testing::TestRemote;
 
 const SILENCE: Duration = Duration::from_millis(150);
@@ -233,6 +236,57 @@ async fn a_backoff_after_the_policy_keeps_its_growth_factor() {
     })
     .await;
     assert_delays(&delays, [100, 300, 900]);
+}
+
+#[tokio::test]
+async fn a_new_policy_applies_from_the_next_delay() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let supervisor = Supervisor::new(&tv)
+        .backoff(Duration::from_millis(100), Duration::from_secs(60))
+        .run(move |_| {
+            report.send(Instant::now()).unwrap();
+            async { Err(unreachable()) }
+        });
+    let attempt = async |reports: &mut mpsc::UnboundedReceiver<Instant>| {
+        let attempt = tokio::time::timeout(SOON, reports.recv()).await;
+        attempt.expect("an attempt in time").unwrap()
+    };
+
+    // Attempts at once, after 100 and after 200 ms: then a delay of 400 ms runs.
+    let _remote = remote(&driver).await;
+    let mut started = Vec::new();
+    for _ in 0..3 {
+        started.push(attempt(&mut reports).await);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The new delays are 50 ms each; the old ones would grow to 800 ms.
+    let policy = RetryPolicy::default().with_backoff(Duration::ZERO, Duration::ZERO);
+    supervisor.set_policy(policy);
+    started.push(attempt(&mut reports).await);
+    started.push(attempt(&mut reports).await);
+
+    // The delay that ran is kept, the next one is the new policy's.
+    let kept = started[3] - started[2];
+    assert!(kept >= Duration::from_millis(320), "{kept:?}");
+    let next = started[4] - started[3];
+    assert!(next < Duration::from_millis(300), "{next:?}");
+
+    // A delay of a minute and a retry: the attempt at once, then no more.
+    let long = Duration::from_secs(60);
+    supervisor.set_policy(RetryPolicy::default().with_backoff(long, long));
+    let retried = Instant::now();
+    supervisor.retry();
+    let after = reports_until_silent(&mut reports).await;
+    // An attempt of the short delays may have started before the retry.
+    assert!(matches!(after.len(), 1 | 2), "{after:?}");
+    assert!(after.last().unwrap().duration_since(retried) < Duration::from_millis(150));
+    nothing_more(&mut reports).await;
+}
+
+async fn nothing_more(reports: &mut mpsc::UnboundedReceiver<Instant>) {
+    let report = tokio::time::timeout(Duration::from_millis(500), reports.recv()).await;
+    assert!(report.is_err(), "unexpected attempt");
 }
 
 #[tokio::test]
@@ -467,6 +521,57 @@ async fn refused_credentials_end_the_attempts() {
     assert_eq!(entity_state(&mut remote).await, "ON");
 }
 
+/// A Remote asks to connect, and the driver has handled it when this returns.
+async fn ask_to_connect(remote: &mut TestRemote) {
+    remote.send_event("connect", None).await.unwrap();
+    // The driver handles the messages of a Remote in order.
+    let response = remote.request("get_driver_version", None).await.unwrap();
+    assert_eq!(response["code"], 200);
+}
+
+#[tokio::test]
+async fn a_wake_during_a_refused_attempt_is_answered_by_it() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let refuse = Arc::new(tokio::sync::Notify::new());
+    let refused = refuse.clone();
+    let supervisor = Supervisor::new(&tv).run(move |_| {
+        report.send("attempt").unwrap();
+        let refused = refused.clone();
+        async move {
+            refused.notified().await;
+            Err(ConnectError::Unauthorized("token rejected".into()))
+        }
+    });
+    // The first `connect` of a session is not a wake, a later one is.
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
+    ask_to_connect(&mut remote).await;
+    let ids = json!({ "entity_ids": ["power"] });
+    remote.request("subscribe_events", Some(ids)).await.unwrap();
+    assert_eq!(next(&mut reports).await, "attempt");
+
+    // A Remote asks to connect while the attempt runs: the attempt answers it.
+    ask_to_connect(&mut remote).await;
+    refuse.notify_one();
+    nothing(&mut reports).await;
+
+    // A wake and a request to connect right behind it, as a Remote that wakes up sends them.
+    remote.send_event("enter_standby", None).await.unwrap();
+    remote.send_event("exit_standby", None).await.unwrap();
+    assert_eq!(next(&mut reports).await, "attempt");
+    ask_to_connect(&mut remote).await;
+    refuse.notify_one();
+    nothing(&mut reports).await;
+
+    // A request to connect after the rejection tries again.
+    ask_to_connect(&mut remote).await;
+    assert_eq!(next(&mut reports).await, "attempt");
+    // A retry of the driver during the attempt still makes the next one at once.
+    supervisor.retry();
+    refuse.notify_one();
+    assert_eq!(next(&mut reports).await, "attempt");
+}
+
 #[tokio::test]
 async fn a_stable_connection_that_ends_is_made_again_at_once() {
     let (driver, tv) = driver().await;
@@ -591,4 +696,361 @@ async fn a_function_that_panics_or_does_not_return_is_handled() {
     // Connected again when the Remote is back.
     remote.send_event("exit_standby", None).await.unwrap();
     assert_eq!(next(&mut reports).await, "connected");
+}
+
+/// Forwards a connection of a Remote to the driver. While `frozen` is true, what the Remote
+/// sends is held back, and then written in one piece: what a driver that was suspended with
+/// the Remote finds in its socket when it goes on.
+async fn proxy(
+    to: std::net::SocketAddr,
+    mut frozen: tokio::sync::watch::Receiver<bool>,
+) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut remote, _) = listener.accept().await.unwrap();
+        let mut driver = tokio::net::TcpStream::connect(to).await.unwrap();
+        remote.set_nodelay(true).unwrap();
+        driver.set_nodelay(true).unwrap();
+        let (mut from_remote, mut to_remote) = remote.split();
+        let (mut from_driver, mut to_driver) = driver.split();
+        let up = async {
+            let mut buffer = vec![0; 65536];
+            let mut held = Vec::new();
+            loop {
+                tokio::select! {
+                    read = from_remote.read(&mut buffer) => match read {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => held.extend_from_slice(&buffer[..read]),
+                    },
+                    changed = frozen.changed() => if changed.is_err() {
+                        std::future::pending::<()>().await;
+                    },
+                }
+                if !*frozen.borrow() && !held.is_empty() {
+                    if to_driver.write_all(&held).await.is_err() {
+                        break;
+                    }
+                    held.clear();
+                }
+            }
+        };
+        let down = async {
+            let _ = tokio::io::copy(&mut from_driver, &mut to_remote).await;
+        };
+        tokio::select! {
+            () = up => {}
+            () = down => {}
+        }
+    });
+    addr
+}
+
+/// A Remote that uses the device through a [`proxy`], and the switch that freezes it.
+async fn frozen_remote(driver: &Driver) -> (TestRemote, tokio::sync::watch::Sender<bool>) {
+    let (freeze, frozen) = tokio::sync::watch::channel(false);
+    let addr = proxy(driver.addr, frozen).await;
+    let mut remote = TestRemote::connect(addr).await.unwrap();
+    let ids = json!({ "entity_ids": ["power"] });
+    let response = remote.request("subscribe_events", Some(ids)).await.unwrap();
+    assert_eq!(response["code"], 200);
+    (remote, freeze)
+}
+
+/// The reports until there is none for a while.
+async fn reports_until_silent<T>(reports: &mut mpsc::UnboundedReceiver<T>) -> Vec<T> {
+    let mut seen = Vec::new();
+    while let Ok(Some(report)) = tokio::time::timeout(SILENCE, reports.recv()).await {
+        seen.push(report);
+    }
+    seen
+}
+
+/// `enter_standby` and `exit_standby` arrive together: whether the supervisor sees the device
+/// not wanted for a moment depends on the scheduling. The connection is released in any case.
+async fn a_standby_the_function_did_not_see(rounds: usize) {
+    for round in 0..rounds {
+        let (driver, tv) = driver().await;
+        let (report, mut reports) = mpsc::unbounded_channel();
+        Supervisor::new(&tv).run(move |link| stay(link, report.clone()));
+        let (mut remote, freeze) = frozen_remote(&driver).await;
+        assert_eq!(next(&mut reports).await, "connected");
+
+        freeze.send(true).unwrap();
+        remote.send_event("enter_standby", None).await.unwrap();
+        remote.send_event("exit_standby", None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        freeze.send(false).unwrap();
+        let mut seen = reports_until_silent(&mut reports).await;
+        // The old connection may hear of the wake before its release.
+        seen.retain(|report| *report != "woken");
+        assert_eq!(seen, ["closed", "connected"], "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn a_standby_the_function_did_not_see_releases_the_connection() {
+    a_standby_the_function_did_not_see(10).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_standby_the_function_did_not_see_releases_the_connection_on_threads() {
+    a_standby_the_function_did_not_see(10).await;
+}
+
+/// `enter_standby` and then the command of the button that woke the Remote arrive together.
+async fn the_command_that_wakes_the_remote(rounds: usize) {
+    for round in 0..rounds {
+        let driver = Driver::start().await;
+        let tv = driver.handle.add_device("tv").await.unwrap();
+        let (report, mut reports) = mpsc::unbounded_channel::<String>();
+        let connection = Arc::new(AtomicUsize::new(0));
+        let (commands, current) = (report.clone(), connection.clone());
+        let handler = move |_: EntityHandle<Switch>, _: SwitchCommand| {
+            let current = current.load(Ordering::SeqCst);
+            commands
+                .send(format!("command on connection {current}"))
+                .unwrap();
+            async { Ok::<_, CommandError>(()) }
+        };
+        let power = Switch::entity("power", "Power").with_attributes(SwitchState::On);
+        tv.add_entity(power, handler).await.unwrap();
+        Supervisor::new(&tv).run(move |link| {
+            let (report, connection) = (report.clone(), connection.clone());
+            async move {
+                // A connection takes a moment.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                connection.fetch_add(1, Ordering::SeqCst);
+                link.connected().await;
+                report.send("connected".into()).unwrap();
+                link.released().await;
+                Ok(())
+            }
+        });
+        let (mut remote, freeze) = frozen_remote(&driver).await;
+        assert_eq!(reports.recv().await.unwrap(), "connected");
+
+        freeze.send(true).unwrap();
+        remote.send_event("enter_standby", None).await.unwrap();
+        let command = json!({ "entity_type": "switch", "entity_id": "power", "cmd_id": "on" });
+        let request = remote.send_request("entity_command", Some(command));
+        let request = request.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        freeze.send(false).unwrap();
+        let response = remote.expect_response(request).await.unwrap();
+        assert_eq!(response["code"], 200, "round {round}: {response}");
+        let seen = reports_until_silent(&mut reports).await;
+        let commands: Vec<_> = seen.iter().filter(|r| r.starts_with("command")).collect();
+        assert_eq!(commands, ["command on connection 2"], "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn the_command_that_wakes_the_remote_waits_for_the_next_connection() {
+    the_command_that_wakes_the_remote(10).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_command_that_wakes_the_remote_waits_for_the_next_connection_on_threads() {
+    the_command_that_wakes_the_remote(10).await;
+}
+
+/// The supervisor reported the end of the connection for a standby, and then `exit_standby`
+/// and a command arrive together: what a driver that was suspended with the Remote finds.
+async fn the_command_that_comes_with_the_wake(rounds: usize) {
+    for round in 0..rounds {
+        let driver = Driver::start().await;
+        let tv = driver.handle.add_device("tv").await.unwrap();
+        let (report, mut reports) = mpsc::unbounded_channel::<String>();
+        let connection = Arc::new(AtomicUsize::new(0));
+        let (commands, current) = (report.clone(), connection.clone());
+        let handler = move |_: EntityHandle<Switch>, _: SwitchCommand| {
+            let current = current.load(Ordering::SeqCst);
+            commands
+                .send(format!("command on connection {current}"))
+                .unwrap();
+            async { Ok::<_, CommandError>(()) }
+        };
+        let power = Switch::entity("power", "Power").with_attributes(SwitchState::On);
+        tv.add_entity(power, handler).await.unwrap();
+        Supervisor::new(&tv).run(move |link| {
+            let (report, connection) = (report.clone(), connection.clone());
+            async move {
+                // A connection takes a moment.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                connection.fetch_add(1, Ordering::SeqCst);
+                link.connected().await;
+                report.send("connected".into()).unwrap();
+                link.released().await;
+                report.send("closed".into()).unwrap();
+                Ok(())
+            }
+        });
+        let (mut remote, freeze) = frozen_remote(&driver).await;
+        assert_eq!(reports.recv().await.unwrap(), "connected");
+        remote.send_event("enter_standby", None).await.unwrap();
+        assert_eq!(reports.recv().await.unwrap(), "closed");
+        // The supervisor reports the device as disconnected once the function returned.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        freeze.send(true).unwrap();
+        remote.send_event("exit_standby", None).await.unwrap();
+        let command = json!({ "entity_type": "switch", "entity_id": "power", "cmd_id": "on" });
+        let request = remote.send_request("entity_command", Some(command));
+        let request = request.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        freeze.send(false).unwrap();
+        let response = remote.expect_response(request).await.unwrap();
+        assert_eq!(response["code"], 200, "round {round}: {response}");
+        let seen = reports_until_silent(&mut reports).await;
+        let commands: Vec<_> = seen.iter().filter(|r| r.starts_with("command")).collect();
+        assert_eq!(commands, ["command on connection 2"], "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn the_command_that_comes_with_the_wake_waits_for_the_connection() {
+    the_command_that_comes_with_the_wake(10).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_command_that_comes_with_the_wake_waits_for_the_connection_on_threads() {
+    the_command_that_comes_with_the_wake(10).await;
+}
+
+/// The voice button wakes the Remote: `enter_standby`, `exit_standby` and `voice_start` come
+/// together, while the released connection is still being closed (#248).
+#[tokio::test]
+async fn a_voice_command_that_comes_with_the_wake_does_not_use_the_released_connection() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel::<String>();
+    // The number of the connection that is open or being made; 0: none.
+    let open = Arc::new(AtomicUsize::new(0));
+    let (voice, current) = (report.clone(), open.clone());
+    let assistant = VoiceAssistant::entity("assistant", "Assistant");
+    tv.add_voice_assistant(assistant, move |_session| {
+        let (voice, current) = (voice.clone(), current.clone());
+        async move {
+            let open = current.load(Ordering::SeqCst);
+            voice
+                .send(format!("voice with connection {open} open"))
+                .unwrap();
+            Ok::<_, VoiceError>(())
+        }
+    })
+    .await
+    .unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    Supervisor::new(&tv).run(move |link| {
+        let (report, open, connections) = (report.clone(), open.clone(), connections.clone());
+        async move {
+            let number = connections.fetch_add(1, Ordering::SeqCst) + 1;
+            open.store(number, Ordering::SeqCst);
+            link.connected().await;
+            report.send("connected".into()).unwrap();
+            link.released().await;
+            // Closing takes a moment, less than the grace after a wake.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            open.store(0, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    let mut remote = remote(&driver).await;
+    assert_eq!(reports.recv().await.unwrap(), "connected");
+
+    remote.send_event("enter_standby", None).await.unwrap();
+    remote.send_event("exit_standby", None).await.unwrap();
+    let start = json!({
+        "entity_type": "voice_assistant",
+        "entity_id": "assistant",
+        "cmd_id": "voice_start",
+        "params": { "session_id": 8 }
+    });
+    let response = remote.request("entity_command", Some(start)).await.unwrap();
+    // The answer does not wait for the connection.
+    assert_eq!(response["code"], 200, "{response}");
+    let seen = reports_until_silent(&mut reports).await;
+    let voice: Vec<_> = seen.iter().filter(|r| r.starts_with("voice")).collect();
+    // The handler starts once the released connection is closed: with the next one or none.
+    assert_eq!(voice.len(), 1, "{seen:?}");
+    assert_ne!(voice[0], "voice with connection 1 open", "{seen:?}");
+    assert!(seen.iter().any(|r| r == "connected"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_wake_cuts_the_grace_of_a_close_that_hangs() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    Supervisor::new(&tv).run(move |link| {
+        let report = report.clone();
+        async move {
+            link.connected().await;
+            report.send("connected").unwrap();
+            link.released().await;
+            report.send("closing").unwrap();
+            // The other side does not answer anymore.
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    });
+    let mut remote = remote(&driver).await;
+    assert_eq!(next(&mut reports).await, "connected");
+    remote.send_event("enter_standby", None).await.unwrap();
+    assert_eq!(next(&mut reports).await, "closing");
+
+    // Not the grace of five seconds, but a quarter of a second.
+    let woken = Instant::now();
+    remote.send_event("exit_standby", None).await.unwrap();
+    assert_eq!(next(&mut reports).await, "connected");
+    let elapsed = woken.elapsed();
+    assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+}
+
+/// A function that does not return after its release is ended. The supervisor waits until it
+/// has stopped, so that nothing of it runs beside the next one, or sends anything after the
+/// supervisor reported the end of its connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_function_that_was_ended_has_stopped_before_the_next_one_starts() {
+    /// Counts a function as running until it is dropped.
+    struct Running(Arc<AtomicUsize>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    let (driver, tv) = driver().await;
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let (count, seen) = (running.clone(), most.clone());
+    Supervisor::new(&tv)
+        .release_grace(Duration::from_millis(10))
+        .run(move |link| {
+            let (running, most, report) = (count.clone(), seen.clone(), report.clone());
+            async move {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                let _running = Running(running);
+                link.connected().await;
+                report.send("connected").unwrap();
+                // It ignores its release, and is busy when it is ended.
+                loop {
+                    std::thread::sleep(Duration::from_millis(3));
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+
+    let mut remote = remote(&driver).await;
+    for _ in 0..8 {
+        assert_eq!(next(&mut reports).await, "connected");
+        remote.send_event("enter_standby", None).await.unwrap();
+        remote.send_event("exit_standby", None).await.unwrap();
+    }
+    assert_eq!(next(&mut reports).await, "connected");
+    assert_eq!(most.load(Ordering::SeqCst), 1);
 }

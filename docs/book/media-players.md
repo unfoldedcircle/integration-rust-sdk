@@ -82,7 +82,7 @@ let now_playing = MediaPlayerUpdate::new()
     .position(0);
 ```
 
-### Clearing the media
+### Clearing attributes
 
 An attribute that is not set in an update keeps its value. To take a value away, clear it: the update sends `null`, and
 the Remote no longer shows a value.
@@ -92,6 +92,10 @@ the Remote no longer shows a value.
 | `clear_media()` | everything that describes the media: the position and its time, the duration, the title, artist, album and playlist, the id and type, and the images |
 | `clear_position()` | the position and its time, so that the Remote stops counting, such as for a live stream |
 | `clear_duration()` | the duration |
+| `clear_volume()`, `clear_muted()` | the volume, whether it is muted |
+| `clear_repeat()`, `clear_shuffle()` | the repeat mode, whether it shuffles |
+| `clear_source()`, `clear_source_list()` | the source, the list of sources |
+| `clear_sound_mode()`, `clear_sound_mode_list()` | the sound mode, the list of sound modes |
 
 Use `clear_media` when the player stopped, or plays something it cannot describe. A value set before the clear in the
 same update is cleared as well; one set after it is kept:
@@ -99,6 +103,28 @@ same update is cleared as well; one set after it is kept:
 ```rust
 let stopped = MediaPlayerUpdate::new().state(MediaPlayerState::On).clear_media();
 ```
+
+A position set after `clear_media()` keeps the time cleared: the Remote gets the position without a time. For a device
+that reports the whole media with each change, use `replace_media()` instead. What the update gives of the media
+information is set, and everything else of it is cleared, whatever the order of the calls. The media information is
+the title, artist, album and playlist, the id and type, the duration, and the position with its time:
+
+```rust
+// The next track has no album: the album of the track before is cleared.
+let next = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+    .replace_media()
+    .title("Freddie Freeloader")
+    .artist("Miles Davis")
+    .position(0);
+```
+
+- A position without its time gets the time from the library, as for `position()`: when the position or the state
+  changed. Without a position, the position and its time are both cleared.
+- The images are not part of it, and stay as they are. They often come later than the rest, from the
+  [artwork store](artwork.md) or from a driver that loads them. A driver that sets `image_url` itself sets the image of
+  the new media, or clears it with `clear_media()` when there is none.
+- The first such update sends `null` for the attributes the player never had; an update with the same media sends
+  nothing.
 
 ## Commands
 
@@ -363,8 +389,9 @@ are more pages. The library sends at most `limit` items and leaves out the rest 
 The library sends an item in the shape the Integration API defines, and logs a warning for each item it changes or
 leaves out:
 
-- An item without a title, or with an id over 255 characters, is not sent. If it is the browsed item itself, the
-  request fails with 500.
+- An item without a title, or with an id over 2048 characters, is not sent. If it is the browsed item itself, the
+  request fails with 500. For a Remote with firmware 2.15.0 or older the limit of the id is 255 characters: it would
+  refuse the whole answer. Keep the ids short if the driver should show all items there.
 - A title, subtitle, artist or album over 255 characters is cut to 255. A class or type over 255 characters, or a
   thumbnail over 32768, is not sent.
 - Only the browsed item has children: the children of a child and of search results are not sent.

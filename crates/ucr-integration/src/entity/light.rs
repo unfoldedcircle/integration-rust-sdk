@@ -106,10 +106,11 @@ pub enum LightState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LightUpdate {
     state: Option<LightState>,
-    brightness: Option<u8>,
-    hue: Option<u16>,
-    saturation: Option<u8>,
-    color_temperature: Option<u8>,
+    // `Some(None)` withdraws the attribute.
+    brightness: Option<Option<u8>>,
+    hue: Option<Option<u16>>,
+    saturation: Option<Option<u8>>,
+    color_temperature: Option<Option<u8>>,
 }
 
 impl LightUpdate {
@@ -128,7 +129,7 @@ impl LightUpdate {
     /// Sets the brightness, from 0 to 255.
     #[must_use]
     pub fn brightness(mut self, brightness: u8) -> Self {
-        self.brightness = Some(brightness);
+        self.brightness = Some(Some(brightness));
         self
     }
 
@@ -136,14 +137,14 @@ impl LightUpdate {
     /// reported as 360.
     #[must_use]
     pub fn hue(mut self, hue: u16) -> Self {
-        self.hue = Some(hue.min(360));
+        self.hue = Some(Some(hue.min(360)));
         self
     }
 
     /// Sets the saturation of the colour, from 0 to 255.
     #[must_use]
     pub fn saturation(mut self, saturation: u8) -> Self {
-        self.saturation = Some(saturation);
+        self.saturation = Some(Some(saturation));
         self
     }
 
@@ -151,7 +152,31 @@ impl LightUpdate {
     /// values are reported as 100.
     #[must_use]
     pub fn color_temperature(mut self, percent: u8) -> Self {
-        self.color_temperature = Some(percent.min(100));
+        self.color_temperature = Some(Some(percent.min(100)));
+        self
+    }
+
+    /// Withdraws the brightness: the Remote no longer shows one, such as for a light that is
+    /// off and does not report its brightness.
+    #[must_use]
+    pub fn no_brightness(mut self) -> Self {
+        self.brightness = Some(None);
+        self
+    }
+
+    /// Withdraws the colour, hue and saturation, such as for a light that shows a colour
+    /// temperature.
+    #[must_use]
+    pub fn no_color(mut self) -> Self {
+        self.hue = Some(None);
+        self.saturation = Some(None);
+        self
+    }
+
+    /// Withdraws the colour temperature, such as for a light that shows a colour.
+    #[must_use]
+    pub fn no_color_temperature(mut self) -> Self {
+        self.color_temperature = Some(None);
         self
     }
 }
@@ -318,6 +343,27 @@ mod tests {
         assert_eq!(
             attributes(all),
             json!({ "state": "ON", "brightness": 255, "hue": 360, "saturation": 10, "color_temperature": 100 })
+        );
+        // A withdrawn attribute is sent as `null`; what is set last wins.
+        assert_eq!(
+            attributes(
+                LightUpdate::new()
+                    .state(LightState::Off)
+                    .no_brightness()
+                    .no_color()
+                    .no_color_temperature()
+            ),
+            json!({ "state": "OFF", "brightness": null, "hue": null, "saturation": null, "color_temperature": null })
+        );
+        assert_eq!(
+            attributes(
+                LightUpdate::new()
+                    .no_color()
+                    .hue(10)
+                    .color_temperature(50)
+                    .no_color_temperature()
+            ),
+            json!({ "hue": 10, "saturation": null, "color_temperature": null })
         );
         assert_eq!(
             attributes(LightState::Off.into()),

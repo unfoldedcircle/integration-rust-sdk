@@ -45,6 +45,30 @@ then:
 See the examples [device](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/device.rs) and
 [supervisor](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/supervisor.rs).
 
+## Hubs: give the list, the library answers
+
+**Before:** a driver for a hub kept the available entities itself. It handled `get_available_entities` and
+`get_entity_states`, asked the hub when a Remote asked, moved entities between two pools when a Remote subscribed, and
+worked out what was new, changed and gone after each reconnect.
+
+**Now:** add the hub with `IntegrationHandle::add_hub`. It is wanted while a Remote is connected and awake, also
+before it has entities, so the driver connects without waiting for a subscription. At each connection, read all
+entities of the hub, put them into an `EntityList` and call `replace_all`: the library adds, changes and removes what
+differs, and sends only that. There is no handler for the two requests: the library answers them, and while the hub is
+not loaded yet, as after a wake, the answer waits for the list, at most 5 seconds
+(`IntegrationBuilder::refresh_wait`).
+
+- A driver that has no entities because its hub was never loaded answers with status 503 and a reason, not with an
+  empty list.
+- A hub that does not tell about new devices gets a refresh function (`HubHandle::set_refresh`), which the library
+  calls before it answers.
+- `IntegrationHandle::remotes()` tells which entities each Remote subscribed to, for a hub that has to be told what to
+  report, and the language of each Remote.
+- A command handler reaches the hub through state it shares with the connect function: an entity that a list puts
+  again keeps the handler it was added with.
+
+See [Hubs](hubs.md) and the example [hub](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/crates/ucr-integration/examples/hub.rs).
+
 ## Device state: the driver's, not a device's
 
 **Before:** the driver set `device_state` from the connection to its device: `CONNECTING`, `CONNECTED`, `ERROR`.
@@ -52,7 +76,7 @@ See the examples [device](https://github.com/unfoldedcircle/integration-rust-sdk
 **Now:** the device state is that of the driver as a whole. It is `Connected` from the start, and changes only with
 `IntegrationHandle::set_device_state`. Set `Error` or `Disconnected` only when the driver cannot work at all: a Remote
 may stop talking to it. The connection of a device goes to `DeviceHandle::set_connection` instead: while a device is
-unreachable, and while it connects again after that, its entities show as unavailable
+unreachable or refused the credentials, and while it connects again after that, its entities show as unavailable
 ([ADR 0010](https://github.com/unfoldedcircle/integration-rust-sdk/blob/main/docs/adr/0010-the-device-state-is-the-drivers-not-a-devices.md)).
 
 `Connecting` is optional, and it keeps the states of the entities when the device was connected or disconnected

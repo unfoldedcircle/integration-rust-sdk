@@ -475,6 +475,18 @@ async fn start(remote: &mut TestRemote, reconfigure: bool) {
     start_with(remote, reconfigure, json!({ "uc.expert": "false" })).await;
 }
 
+/// Starts an advanced setup in a language.
+async fn start_in(remote: &mut TestRemote, language: &str) {
+    let data = json!({
+        "reconfigure": true,
+        "setup_data": { "uc.expert": "true" },
+        "language": language
+    });
+    let response = remote.request("setup_driver", Some(data)).await.unwrap();
+    assert_eq!(response["code"], 200);
+    assert_eq!(setup_event(remote).await["state"], "SETUP");
+}
+
 /// Starts an advanced setup: the box on the intro page is ticked.
 async fn start_advanced(remote: &mut TestRemote, reconfigure: bool) {
     start_with(remote, reconfigure, json!({ "uc.expert": "true" })).await;
@@ -1371,7 +1383,9 @@ async fn dropdown(remote: &mut TestRemote) -> (Value, Value) {
     let event = setup_event(remote).await;
     let dropdown = &event["require_user_action"]["input"]["settings"][0]["field"]["dropdown"];
     let items = dropdown["items"].as_array().unwrap();
-    let labels = items.iter().map(|item| json!([item["id"], item["label"]]));
+    let labels = items
+        .iter()
+        .map(|item| json!([item["id"], item["label"]["en"]]));
     (labels.collect(), dropdown["value"].clone())
 }
 
@@ -1383,10 +1397,7 @@ async fn a_device_that_needs_attention_is_marked() {
     };
     let mut setup = setup_with_flow(&[tv("1"), tv("2")], tvs, |flow| flow).await;
     let mut remote = setup.remote().await;
-    let marked = json!([
-        ["1", { "en": "TV 1 (1)" }],
-        ["2", { "en": "! TV 2 (2): Pair again", "de": "! TV 2 (2): Erneut koppeln" }],
-    ]);
+    let marked = json!([["1", "TV 1 (1)"], ["2", "! TV 2 (2): Pair again"]]);
 
     // An own action for a device: the marked TV shows its reason and is preselected.
     start(&mut remote, true).await;
@@ -2078,29 +2089,35 @@ async fn an_abort_on_a_settings_page_stores_nothing() {
 }
 
 #[tokio::test]
-async fn the_pages_come_in_the_languages_of_the_catalog() {
+async fn the_pages_come_in_the_language_of_the_user() {
     let setup = setup_with(&[tv("1")]).await;
     let mut remote = setup.remote().await;
 
-    start_advanced(&mut remote, true).await;
-    let menu = setup_event(&mut remote).await;
-    let menu = &menu["require_user_action"]["input"];
-    // An entry for each of the 15 languages of the library, and the English one.
-    let title = menu["title"].as_object().unwrap();
-    assert_eq!(title.len(), 16, "{title:?}");
-    for (language, text) in [
-        ("en", "Configuration mode"),
-        ("en_US", "Configuration mode"),
-        ("de_DE", "Konfigurationsmodus"),
-        ("fr_FR", "Mode de configuration"),
-        ("pl_PL", "Tryb konfiguracji"),
+    // The library has its texts in 15 languages: a page has the user's and English.
+    for (language, title, configure) in [
+        ("de_DE", "Konfigurationsmodus", "Ein Gerät konfigurieren"),
+        ("fr_FR", "Mode de configuration", "Configurer un appareil"),
+        ("pl_PL", "Tryb konfiguracji", "Skonfiguruj urządzenie"),
     ] {
-        assert_eq!(title[language], text);
+        start_in(&mut remote, language).await;
+        let menu = setup_event(&mut remote).await;
+        let menu = &menu["require_user_action"]["input"];
+        assert_eq!(
+            menu["title"],
+            json!({ language: title, "en": "Configuration mode" })
+        );
+        let actions = &menu["settings"][0];
+        let label = &actions["field"]["dropdown"]["items"][0]["label"];
+        assert_eq!(label[language], configure, "{label}");
+        assert_eq!(label.as_object().unwrap().len(), 2, "{label}");
+        abort(&mut remote).await;
     }
-    let actions = &menu["settings"][0];
-    assert_eq!(actions["label"]["de_DE"], "Aktion");
-    let configure = &actions["field"]["dropdown"]["items"][0]["label"];
-    assert_eq!(configure["fr_FR"], "Configurer un appareil");
+    start_in(&mut remote, "de_DE").await;
+    let menu = setup_event(&mut remote).await;
+    assert_eq!(
+        menu["require_user_action"]["input"]["settings"][0]["label"]["de_DE"],
+        "Aktion"
+    );
     answer(&mut remote, json!({ "uc.action": "add" })).await;
     assert_eq!(page(&mut remote).await.0, "Advanced setup");
     answer(&mut remote, json!({ "uc.mode": "address" })).await;
@@ -2108,11 +2125,12 @@ async fn the_pages_come_in_the_languages_of_the_catalog() {
     // The text of the driver in its language, the text of the library in the others.
     let address = setup_event(&mut remote).await;
     let note = &address["require_user_action"]["input"]["settings"][0]["field"]["label"]["value"];
-    assert_eq!(note["en"], "Enter the IP address of the TV.");
-    assert_eq!(note["en_US"], "Enter the IP address of the TV.");
     assert_eq!(
-        note["de_DE"],
-        "Die IP-Adresse oder den Hostnamen des Geräts eingeben."
+        note,
+        &json!({
+            "en": "Enter the IP address of the TV.",
+            "de_DE": "Die IP-Adresse oder den Hostnamen des Geräts eingeben."
+        })
     );
 
     // A message of the flow.

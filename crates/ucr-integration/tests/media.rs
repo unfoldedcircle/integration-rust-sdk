@@ -66,6 +66,12 @@ impl MediaBrowser for Player {
                 Ok(BrowseResult::new(MediaItem::new("wait", "Waited")))
             }
             Some("panic") => panic!("the browser panics"),
+            Some("long") => {
+                let items = [255, 465].map(|length| MediaItem::new("i".repeat(length), "Track"));
+                Ok(BrowseResult::new(
+                    MediaItem::new("long", "Long ids").items(items),
+                ))
+            }
             Some(id) => Err(CommandError::NotFound(format!("no media {id}"))),
         }
     }
@@ -208,6 +214,34 @@ async fn a_remote_browses_and_searches_the_media() {
 }
 
 #[tokio::test]
+async fn an_older_remote_gets_no_items_with_a_long_id() {
+    let (driver, _) = driver_with_player(Duration::from_secs(10)).await;
+    for (api, expected) in [("0.62.1", vec![255, 465]), ("0.62.0", vec![255])] {
+        let mut remote = TestRemote::builder(driver.addr)
+            .api_version(api)
+            .connect()
+            .await
+            .unwrap();
+        // The driver has the version once a second request is answered.
+        for _ in 0..2 {
+            remote.request("get_driver_version", None).await.unwrap();
+        }
+
+        let response = remote
+            .request("browse_media", browse(json!({ "media_id": "long" })))
+            .await
+            .unwrap();
+        assert_eq!(response["code"], 200);
+        let items = response["msg_data"]["media"]["items"].as_array().unwrap();
+        let lengths: Vec<_> = items
+            .iter()
+            .map(|item| item["media_id"].as_str().unwrap().len())
+            .collect();
+        assert_eq!(lengths, expected, "API version {api}");
+    }
+}
+
+#[tokio::test]
 async fn browsing_fails_cleanly() {
     let (driver, _) = driver_with_player(Duration::from_millis(150)).await;
     // A player without a browser.
@@ -344,4 +378,61 @@ async fn the_position_is_sent_as_reported_with_its_time() {
         change["msg_data"]["attributes"],
         json!({ "media_position": 0, "media_position_updated_at": "2026-12-11T10:00:05.000Z" })
     );
+}
+
+#[tokio::test]
+async fn replaced_media_clears_the_rest_and_keeps_the_time_of_a_position() {
+    let driver = Driver::start().await;
+    let entity = MediaPlayer::entity("mp.living", "Living room");
+    let player = driver
+        .handle
+        .add_entity(entity, Player::default())
+        .await
+        .unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
+    remote.request("get_entity_states", None).await.unwrap();
+    let ids = json!({ "entity_ids": ["mp.living"] });
+    remote.request("subscribe_events", Some(ids)).await.unwrap();
+    common::drain(&mut remote).await;
+
+    let first = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+        .title("A")
+        .artist("Artist A")
+        .album("Album A")
+        .image_url("http://image/a")
+        .position(100);
+    player.update(first).await.unwrap();
+    remote.expect_event("entity_change").await.unwrap();
+
+    // The next track has no artist: the old one is cleared, the image stays, and the new
+    // position gets its time.
+    let next = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+        .replace_media()
+        .title("B")
+        .album("Album B")
+        .position(0);
+    player.update(next).await.unwrap();
+    let change = remote.expect_event("entity_change").await.unwrap();
+    let attributes = &change["msg_data"]["attributes"];
+    assert_eq!(attributes["media_title"], "B");
+    assert_eq!(attributes["media_artist"], Value::Null);
+    assert_eq!(attributes["media_album"], "Album B");
+    assert_eq!(attributes["media_position"], 0);
+    assert!(
+        attributes["media_position_updated_at"].is_string(),
+        "{change}"
+    );
+    assert!(attributes.get("media_image_url").is_none(), "{change}");
+
+    // The same media again sends nothing.
+    let again = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+        .replace_media()
+        .title("B")
+        .album("Album B")
+        .position(0);
+    player.update(again).await.unwrap();
+    remote
+        .expect_silence(Duration::from_millis(200))
+        .await
+        .unwrap();
 }

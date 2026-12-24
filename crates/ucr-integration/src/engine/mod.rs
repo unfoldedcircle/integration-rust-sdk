@@ -10,24 +10,28 @@ mod position;
 pub(crate) use self::position::timestamp;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 #[cfg(feature = "artwork")]
 use uc_api::ws::WsMessage;
 
-use self::core::{ConnId, Core, Dispatch, Effect, Input, Instance};
+use self::core::{ConnId, Core, Dispatch, Effect, Input, Instance, ListEntity};
 use crate::device::Use;
 use crate::discovery::Discovery;
 use crate::entity::worker::{ConnectWait, HeldJob, HoldTicket, Job};
 use crate::entity::{CommandError, ReleaseReason};
+use crate::hub::{self, ErasedRefresh};
 use crate::media::{self, ErasedBrowser};
 use crate::protocol::entity::EntityDef;
 use crate::protocol::outgoing;
+use crate::remotes::{RemoteInfo, Remotes};
 use crate::setup::{self, ErasedFlow, FlowLink};
 use crate::voice::{self, AudioItem, ErasedVoiceHandler, VoiceError, VoiceLink};
 use crate::{DeviceConnection, Error, IntegrationHandle};
@@ -66,12 +70,30 @@ pub(crate) enum Command {
         browser: Option<ErasedBrowser>,
         reply: oneshot::Sender<Result<(), Error>>,
     },
-    /// The driver adds a device. `wanted` receives whether a Remote uses it.
+    /// The driver adds a device. `wanted` receives whether a Remote uses it. `hub`: its
+    /// entities are known only after the driver connected to it.
     AddDevice {
         id: String,
         instance: Instance,
+        hub: bool,
         wanted: watch::Sender<Use>,
         reply: oneshot::Sender<Result<(), Error>>,
+    },
+    /// The driver gives a list of entities for a device, in one step. With `replace` it is
+    /// the full list: the other entities of the device are removed. The reply has, for each
+    /// entity of the list, the instance of the entity the device had already and kept.
+    ApplyList {
+        device: String,
+        instance: Instance,
+        replace: bool,
+        items: Vec<ListItem>,
+        reply: oneshot::Sender<Result<Vec<Option<Instance>>, Error>>,
+    },
+    /// The driver sets the refresh function of a hub.
+    SetRefresh {
+        device: String,
+        instance: Instance,
+        refresh: ErasedRefresh,
     },
     /// The driver removes a device with its entities.
     RemoveDevice {
@@ -99,6 +121,17 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Result<(), Error>>,
     },
     Input(Input),
+}
+
+/// An entity of a list, with what executes its commands.
+pub(crate) struct ListItem {
+    pub(crate) def: EntityDef,
+    pub(crate) attributes: Map<String, Value>,
+    /// The instance of the handle the list returned for the entity.
+    pub(crate) instance: Instance,
+    pub(crate) executor: Executor,
+    /// Answers the browse and search requests, for a media player with a media browser.
+    pub(crate) browser: Option<ErasedBrowser>,
 }
 
 /// What executes the commands of an entity.
@@ -208,7 +241,35 @@ struct Workers {
     connections: HashMap<String, watch::Sender<DeviceConnection>>,
 }
 
+impl Executor {
+    /// Tells the lane to forget the handler: its entity was not added, or keeps the handler
+    /// it has.
+    fn forget(self) {
+        if let Self::Lane { removed, .. } = self {
+            removed.cancel();
+        }
+    }
+}
+
 impl Workers {
+    /// Takes what executes the commands of an entity that was added.
+    fn install(
+        &mut self,
+        entity_id: String,
+        executor: Executor,
+        voice_handlers: &mut HashMap<String, ErasedVoiceHandler>,
+    ) {
+        match executor {
+            Executor::Lane { jobs, key, removed } => {
+                let link = EntityLink { jobs, key, removed };
+                self.links.insert(entity_id, link);
+            }
+            Executor::Voice(handler) => {
+                voice_handlers.insert(entity_id, handler);
+            }
+        }
+    }
+
     fn remove(&mut self, entity_id: &str) {
         if let Some(link) = self.links.remove(entity_id) {
             link.removed.cancel();
@@ -236,9 +297,12 @@ impl Workers {
             let wait = self.device_waits.get(&device).copied();
             let wait = wait.unwrap_or(self.connect_wait);
             let connection = self.connections.get(&device).filter(|_| !wait.is_zero())?;
+            let connection = connection.subscribe();
+            let released = *connection.borrow() == DeviceConnection::Connected;
             Some(ConnectWait {
-                connection: connection.subscribe(),
+                connection,
                 until: now + wait,
+                released,
             })
         });
         let hold = dispatch.hold.zip(ticket.clone());
@@ -305,6 +369,8 @@ pub(crate) async fn run(
     discovery: Discovery,
     command_timeout: Duration,
     connect_wait: Duration,
+    refresh_wait: Duration,
+    remotes: watch::Sender<Arc<[RemoteInfo]>>,
     #[cfg(feature = "artwork")] artwork: crate::artwork::ArtworkStore,
     shutdown: CancellationToken,
 ) {
@@ -324,6 +390,9 @@ pub(crate) async fn run(
     // The voice handlers of the voice assistants, by entity id, and the running sessions.
     let mut voice_handlers: HashMap<String, ErasedVoiceHandler> = HashMap::new();
     let mut voice_sessions: HashMap<u64, VoiceLink> = HashMap::new();
+    // The refresh functions of the hubs, by device id, and the refreshes that run.
+    let mut refreshes: HashMap<String, ErasedRefresh> = HashMap::new();
+    let mut refreshing: HashMap<String, AbortHandle> = HashMap::new();
     loop {
         let command = tokio::select! {
             () = shutdown.cancelled() => break,
@@ -361,34 +430,98 @@ pub(crate) async fn run(
                         core.set_browsable(&id);
                         browsers.insert(id.clone(), browser);
                     }
-                    match executor {
-                        Executor::Lane { jobs, key, removed } => {
-                            let link = EntityLink { jobs, key, removed };
-                            workers.links.insert(id, link);
-                        }
-                        Executor::Voice(handler) => {
-                            voice_handlers.insert(id, handler);
-                        }
-                    }
-                } else if let Executor::Lane { removed, .. } = executor {
+                    workers.install(id, executor, &mut voice_handlers);
+                } else {
                     // The lane forgets the handler of an entity that was not added.
-                    removed.cancel();
+                    executor.forget();
                 }
                 let _ = reply.send(result);
                 effects
             }
+            Command::ApplyList {
+                device,
+                instance,
+                replace,
+                items,
+                reply,
+            } => {
+                let mut entities = Vec::with_capacity(items.len());
+                let mut executors = Vec::with_capacity(items.len());
+                for item in items {
+                    let voice = matches!(item.executor, Executor::Voice(_));
+                    executors.push((item.def.entity_id.clone(), item.executor, item.browser));
+                    entities.push(ListEntity {
+                        def: item.def,
+                        attributes: item.attributes,
+                        instance: item.instance,
+                        voice,
+                    });
+                }
+                match core.apply_list(&device, instance, entities, replace) {
+                    Ok(applied) => {
+                        // First what is gone: an id can be removed and added in one list.
+                        for entity in &applied.removed {
+                            workers.remove(entity);
+                            voice_handlers.remove(entity);
+                            browsers.remove(entity);
+                        }
+                        for ((id, executor, browser), kept) in
+                            executors.into_iter().zip(&applied.kept)
+                        {
+                            // An entity that is kept keeps what executes its commands.
+                            if kept.is_some() {
+                                executor.forget();
+                                continue;
+                            }
+                            if let Some(browser) = browser {
+                                core.set_browsable(&id);
+                                browsers.insert(id.clone(), browser);
+                            }
+                            workers.install(id, executor, &mut voice_handlers);
+                        }
+                        let _ = reply.send(Ok(applied.kept));
+                        applied.effects
+                    }
+                    Err(error) => {
+                        executors
+                            .into_iter()
+                            .for_each(|(_, executor, _)| executor.forget());
+                        let _ = reply.send(Err(error));
+                        Vec::new()
+                    }
+                }
+            }
             Command::AddDevice {
                 id,
                 instance,
+                hub,
                 wanted: sender,
                 reply,
             } => {
-                let result = core.add_device(id.clone(), instance);
+                let added = if hub {
+                    core.add_hub(id.clone(), instance)
+                } else {
+                    core.add_device(id.clone(), instance).map(|()| Vec::new())
+                };
+                let (result, effects) = split(added);
                 if result.is_ok() {
+                    // Before the effects: a hub can be wanted the moment it is added.
                     wanted.insert(id, sender);
                 }
                 let _ = reply.send(result);
-                Vec::new()
+                effects
+            }
+            Command::SetRefresh {
+                device,
+                instance,
+                refresh,
+            } => {
+                // Nothing for a hub that was removed, also when a device with the same id
+                // was added since.
+                if core.has_device(&device, instance) {
+                    refreshes.insert(device.clone(), refresh);
+                }
+                core.handle(Input::SetRefresh { device, instance })
             }
             Command::RemoveDevice {
                 id,
@@ -410,6 +543,10 @@ pub(crate) async fn run(
                     wanted.remove(&id);
                     workers.connections.remove(&id);
                     workers.device_waits.remove(&id);
+                    refreshes.remove(&id);
+                    if let Some(refresh) = refreshing.remove(&id) {
+                        refresh.abort();
+                    }
                 }
                 let _ = reply.send(Ok(()));
                 effects
@@ -497,10 +634,45 @@ pub(crate) async fn run(
                         }
                     });
                 }
+                Effect::StartAnswerTimer { conn, req_id } => {
+                    let sender = sender.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(refresh_wait).await;
+                        if let Some(sender) = sender.upgrade() {
+                            let timeout = Command::Input(Input::AnswerTimeout { conn, req_id });
+                            // An error means the engine has stopped.
+                            let _ = sender.send(timeout).await;
+                        }
+                    });
+                }
+                Effect::Refresh { device, what, run } => {
+                    match (refreshes.get(&device), sender.upgrade()) {
+                        (Some(refresh), Some(engine)) => {
+                            let task = hub::spawn(refresh, device.clone(), what, run, engine);
+                            refreshing.insert(device, task);
+                        }
+                        // The hub was removed in this very moment.
+                        _ => {
+                            let result = Ok(());
+                            let finished = Input::RefreshFinished {
+                                device,
+                                run,
+                                result,
+                            };
+                            effects.extend(core.handle(finished));
+                        }
+                    }
+                }
+                Effect::AbortRefresh { device } => {
+                    if let Some(refresh) = refreshing.remove(&device) {
+                        refresh.abort();
+                    }
+                }
                 Effect::StartSetup { setup: id, request } => {
                     if let (Some((flow, timeout)), Some(engine)) = (&flow, sender.upgrade()) {
                         let handle =
-                            IntegrationHandle::new(engine, command_timeout, discovery.clone());
+                            IntegrationHandle::new(engine, command_timeout, discovery.clone())
+                                .with_remotes(Remotes::new(remotes.subscribe()));
                         #[cfg(feature = "artwork")]
                         let handle = handle.with_artwork(artwork.clone());
                         setup = Some(setup::spawn(flow, id, request, handle, *timeout));
@@ -539,6 +711,9 @@ pub(crate) async fn run(
                         sender.send_modify(|device| {
                             if let Some(value) = value {
                                 device.wanted = value;
+                                if !value {
+                                    device.releases += 1;
+                                }
                             }
                             if woken {
                                 device.wakes += 1;
@@ -551,6 +726,7 @@ pub(crate) async fn run(
                     req_id,
                     entity_id,
                     query,
+                    max_id,
                 } => {
                     let refused = match (browsers.get(&entity_id), sender.upgrade()) {
                         (Some(_), Some(_)) if browsing >= MAX_BROWSING => {
@@ -560,7 +736,12 @@ pub(crate) async fn run(
                         }
                         (Some(browser), Some(engine)) => {
                             browsing += 1;
-                            media::spawn(browser, query, conn, req_id, command_timeout, engine);
+                            let asked = media::Asked {
+                                conn,
+                                req_id,
+                                entity_id: entity_id.clone(),
+                            };
+                            media::spawn(browser, query, max_id, asked, command_timeout, engine);
                             None
                         }
                         // The entity was removed in this very moment.
@@ -571,15 +752,24 @@ pub(crate) async fn run(
                         effects.extend(core.handle(Input::MediaFinished {
                             conn,
                             req_id,
+                            entity_id,
                             result,
                         }));
                     }
                 }
-                Effect::StartVoice { session, info } => {
+                Effect::StartVoice {
+                    session,
+                    info,
+                    released,
+                } => {
                     let handler = voice_handlers.get(&info.entity_id);
+                    // The next report of the device: the one after the release.
+                    let released = released
+                        .and_then(|device| workers.connections.get(&device))
+                        .map(watch::Sender::subscribe);
                     match (handler, sender.upgrade()) {
                         (Some(handler), Some(engine)) => {
-                            let link = voice::spawn(handler, session, info, engine);
+                            let link = voice::spawn(handler, session, info, released, engine);
                             voice_sessions.insert(session, link);
                         }
                         // The entity was removed in this very moment.
@@ -619,11 +809,13 @@ pub(crate) async fn run(
                 }
                 Effect::EndHold { hold, reason } => workers.end_hold(hold, reason),
                 Effect::Dispatch(dispatch) => {
+                    let entity_id = dispatch.entity_id.clone();
                     if let Err((conn, req_id, error)) = workers.dispatch(dispatch) {
                         let result = Err(error);
                         effects.extend(core.handle(Input::CommandFinished {
                             conn,
                             req_id,
+                            entity_id,
                             result,
                         }));
                     }
@@ -631,6 +823,9 @@ pub(crate) async fn run(
             }
         }
         links.flush();
+        if let Some(list) = core.take_remotes() {
+            remotes.send_replace(list.into());
+        }
     }
     workers.release_all().await;
 }
