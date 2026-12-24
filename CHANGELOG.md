@@ -521,6 +521,10 @@ _Changes in the next release_
 
 ### Fixed
 
+- A command that a driver read together with `exit_standby`, as the button press that wakes a Remote after the driver
+  was suspended with it, reached its handler before the connection of its supervised device and got 503. A device with
+  a supervisor that is wanted and `Disconnected` is about to connect: a command for it now waits for the connection,
+  within the connect wait (#234).
 - A driver that was suspended with the Remote before it read `enter_standby` kept its old connection to the device,
   which was likely dead: the supervisor saw the device wanted before and after. It now releases the connection at each
   standby of the last Remote that uses the device, also when the Remote woke up before the supervisor looked. A

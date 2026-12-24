@@ -488,7 +488,9 @@ impl IntegrationBuilder {
     /// or when this time has run out. "Being made" means: the driver has reported a connection
     /// of the device before, the device is not connected, and it is connecting while a Remote
     /// uses it, or the command woke it, as a button press does that wakes a Remote from
-    /// standby. The wait counts toward the [`command_timeout`](Self::command_timeout), and
+    /// standby. A device with a [`Supervisor`](crate::supervisor::Supervisor) that is
+    /// disconnected while a Remote uses it counts as connecting: the supervisor connects it
+    /// next. The wait counts toward the [`command_timeout`](Self::command_timeout), and
     /// later commands of the device wait behind it. The default is 1.5 seconds: longer makes
     /// the Remote show a timeout. Zero turns the wait off.
     /// [`DeviceHandle::set_connect_wait`](crate::DeviceHandle::set_connect_wait) sets it for

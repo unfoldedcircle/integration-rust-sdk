@@ -1841,8 +1841,14 @@ impl Core {
         }
         let record = self.devices.get(device)?;
         let connected = record.connection == DeviceConnection::Connected && !record.released;
-        let connecting =
-            record.wanted && (record.connection == DeviceConnection::Connecting || record.released);
+        // A supervisor reports `Connecting` next for a device that is wanted and disconnected.
+        // It may not have had a turn yet, as when this command came with the wake.
+        let about_to_connect =
+            record.supervised && record.connection == DeviceConnection::Disconnected;
+        let connecting = record.wanted
+            && (record.connection == DeviceConnection::Connecting
+                || record.released
+                || about_to_connect);
         let waits = record.reported && !connected && (connecting || woken);
         waits.then(|| device.to_owned())
     }
@@ -4804,15 +4810,66 @@ mod tests {
         core.handle(event(1, "exit_standby"));
         assert_eq!(on(&mut core, 1, "x1", 4), Some(json!("x")));
         connection(&mut core, "x", Disconnected);
-        connection(&mut core, "x", Connecting);
+        // The supervisor reported the end of the old connection and connects next (#234).
         assert_eq!(on(&mut core, 1, "x1", 5), Some(json!("x")));
+        connection(&mut core, "x", Connecting);
+        assert_eq!(on(&mut core, 1, "x1", 6), Some(json!("x")));
         connection(&mut core, "x", Connected);
-        assert_eq!(on(&mut core, 1, "x1", 6), None);
+        assert_eq!(on(&mut core, 1, "x1", 7), None);
 
         // While a second Remote uses the device, a standby of the first releases nothing.
         core.handle(request(2, 1, "subscribe_events", ids(&["x1"])));
         core.handle(event(1, "enter_standby"));
-        assert_eq!(on(&mut core, 1, "x1", 7), None);
+        assert_eq!(on(&mut core, 1, "x1", 8), None);
+    }
+
+    #[test]
+    fn a_command_waits_for_a_supervised_device_that_is_about_to_connect() {
+        let mut core = core_with(&[1]);
+        for (device, entity) in [("x", "x1"), ("y", "y1")] {
+            core.add_device(device.into(), T).unwrap();
+            add_to(&mut core, device, Switch::entity(entity, entity));
+        }
+        // Only `x` is supervised.
+        let device = "x".to_owned();
+        core.handle(Input::Supervise {
+            device,
+            instance: T,
+        });
+        let ids = Some(json!({ "entity_ids": ["x1", "y1"] }));
+        core.handle(request(1, 1, "subscribe_events", ids));
+        let on = |core: &mut Core, entity: &str, req_id| {
+            let command = json!({ "entity_id": entity, "cmd_id": "on" });
+            let effects = core.handle(request(1, req_id, "entity_command", Some(command)));
+            let effects = summary(&effects);
+            let dispatch = effects.iter().find(|e| e.get("dispatch").is_some());
+            dispatch.unwrap().get("connecting").cloned()
+        };
+
+        // Wanted and disconnected: the supervisor connects next. A device without one does not.
+        connection(&mut core, "x", Disconnected);
+        connection(&mut core, "y", Disconnected);
+        assert_eq!(on(&mut core, "x1", 2), Some(json!("x")));
+        assert_eq!(on(&mut core, "y1", 3), None);
+
+        // A device whose last attempt failed stays as it is.
+        for failed in [Unreachable, Unauthorized] {
+            connection(&mut core, "x", failed);
+            assert_eq!(on(&mut core, "x1", 4), None, "{failed:?}");
+        }
+
+        // Not wanted: nothing to wait for.
+        connection(&mut core, "x", Disconnected);
+        core.handle(event(1, "enter_standby"));
+        core.handle(event(1, "exit_standby"));
+        assert_eq!(on(&mut core, "x1", 5), Some(json!("x")));
+        core.handle(request(
+            1,
+            6,
+            "unsubscribe_events",
+            Some(json!({ "entity_ids": ["x1"] })),
+        ));
+        assert_eq!(on(&mut core, "x1", 7), None);
     }
 
     #[test]

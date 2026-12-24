@@ -751,6 +751,69 @@ async fn the_command_that_wakes_the_remote_waits_for_the_next_connection_on_thre
     the_command_that_wakes_the_remote(10).await;
 }
 
+/// The supervisor reported the end of the connection for a standby, and then `exit_standby`
+/// and a command arrive together: what a driver that was suspended with the Remote finds.
+async fn the_command_that_comes_with_the_wake(rounds: usize) {
+    for round in 0..rounds {
+        let driver = Driver::start().await;
+        let tv = driver.handle.add_device("tv").await.unwrap();
+        let (report, mut reports) = mpsc::unbounded_channel::<String>();
+        let connection = Arc::new(AtomicUsize::new(0));
+        let (commands, current) = (report.clone(), connection.clone());
+        let handler = move |_: EntityHandle<Switch>, _: SwitchCommand| {
+            let current = current.load(Ordering::SeqCst);
+            commands
+                .send(format!("command on connection {current}"))
+                .unwrap();
+            async { Ok::<_, CommandError>(()) }
+        };
+        let power = Switch::entity("power", "Power").with_attributes(SwitchState::On);
+        tv.add_entity(power, handler).await.unwrap();
+        Supervisor::new(&tv).run(move |link| {
+            let (report, connection) = (report.clone(), connection.clone());
+            async move {
+                // A connection takes a moment.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                connection.fetch_add(1, Ordering::SeqCst);
+                link.connected().await;
+                report.send("connected".into()).unwrap();
+                link.released().await;
+                report.send("closed".into()).unwrap();
+                Ok(())
+            }
+        });
+        let (mut remote, freeze) = frozen_remote(&driver).await;
+        assert_eq!(reports.recv().await.unwrap(), "connected");
+        remote.send_event("enter_standby", None).await.unwrap();
+        assert_eq!(reports.recv().await.unwrap(), "closed");
+        // The supervisor reports the device as disconnected once the function returned.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        freeze.send(true).unwrap();
+        remote.send_event("exit_standby", None).await.unwrap();
+        let command = json!({ "entity_type": "switch", "entity_id": "power", "cmd_id": "on" });
+        let request = remote.send_request("entity_command", Some(command));
+        let request = request.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        freeze.send(false).unwrap();
+        let response = remote.expect_response(request).await.unwrap();
+        assert_eq!(response["code"], 200, "round {round}: {response}");
+        let seen = reports_until_silent(&mut reports).await;
+        let commands: Vec<_> = seen.iter().filter(|r| r.starts_with("command")).collect();
+        assert_eq!(commands, ["command on connection 2"], "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn the_command_that_comes_with_the_wake_waits_for_the_connection() {
+    the_command_that_comes_with_the_wake(10).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_command_that_comes_with_the_wake_waits_for_the_connection_on_threads() {
+    the_command_that_comes_with_the_wake(10).await;
+}
+
 #[tokio::test]
 async fn a_wake_cuts_the_grace_of_a_close_that_hangs() {
     let (driver, tv) = driver().await;
