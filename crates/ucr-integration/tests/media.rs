@@ -379,3 +379,60 @@ async fn the_position_is_sent_as_reported_with_its_time() {
         json!({ "media_position": 0, "media_position_updated_at": "2026-12-11T10:00:05.000Z" })
     );
 }
+
+#[tokio::test]
+async fn replaced_media_clears_the_rest_and_keeps_the_time_of_a_position() {
+    let driver = Driver::start().await;
+    let entity = MediaPlayer::entity("mp.living", "Living room");
+    let player = driver
+        .handle
+        .add_entity(entity, Player::default())
+        .await
+        .unwrap();
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
+    remote.request("get_entity_states", None).await.unwrap();
+    let ids = json!({ "entity_ids": ["mp.living"] });
+    remote.request("subscribe_events", Some(ids)).await.unwrap();
+    common::drain(&mut remote).await;
+
+    let first = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+        .title("A")
+        .artist("Artist A")
+        .album("Album A")
+        .image_url("http://image/a")
+        .position(100);
+    player.update(first).await.unwrap();
+    remote.expect_event("entity_change").await.unwrap();
+
+    // The next track has no artist: the old one is cleared, the image stays, and the new
+    // position gets its time.
+    let next = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+        .replace_media()
+        .title("B")
+        .album("Album B")
+        .position(0);
+    player.update(next).await.unwrap();
+    let change = remote.expect_event("entity_change").await.unwrap();
+    let attributes = &change["msg_data"]["attributes"];
+    assert_eq!(attributes["media_title"], "B");
+    assert_eq!(attributes["media_artist"], Value::Null);
+    assert_eq!(attributes["media_album"], "Album B");
+    assert_eq!(attributes["media_position"], 0);
+    assert!(
+        attributes["media_position_updated_at"].is_string(),
+        "{change}"
+    );
+    assert!(attributes.get("media_image_url").is_none(), "{change}");
+
+    // The same media again sends nothing.
+    let again = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+        .replace_media()
+        .title("B")
+        .album("Album B")
+        .position(0);
+    player.update(again).await.unwrap();
+    remote
+        .expect_silence(Duration::from_millis(200))
+        .await
+        .unwrap();
+}

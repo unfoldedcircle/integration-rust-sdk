@@ -104,6 +104,28 @@ same update is cleared as well; one set after it is kept:
 let stopped = MediaPlayerUpdate::new().state(MediaPlayerState::On).clear_media();
 ```
 
+A position set after `clear_media()` keeps the time cleared: the Remote gets the position without a time. For a device
+that reports the whole media with each change, use `replace_media()` instead. What the update gives of the media
+information is set, and everything else of it is cleared, whatever the order of the calls. The media information is
+the title, artist, album and playlist, the id and type, the duration, and the position with its time:
+
+```rust
+// The next track has no album: the album of the track before is cleared.
+let next = MediaPlayerUpdate::from(MediaPlayerState::Playing)
+    .replace_media()
+    .title("Freddie Freeloader")
+    .artist("Miles Davis")
+    .position(0);
+```
+
+- A position without its time gets the time from the library, as for `position()`: when the position or the state
+  changed. Without a position, the position and its time are both cleared.
+- The images are not part of it, and stay as they are. They often come later than the rest, from the
+  [artwork store](artwork.md) or from a driver that loads them. A driver that sets `image_url` itself sets the image of
+  the new media, or clears it with `clear_media()` when there is none.
+- The first such update sends `null` for the attributes the player never had; an update with the same media sends
+  nothing.
+
 ## Commands
 
 The handler gets a `MediaPlayerCommand`. The library parses it before the handler runs, and answers a missing or
