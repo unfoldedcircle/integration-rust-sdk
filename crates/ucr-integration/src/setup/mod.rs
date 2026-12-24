@@ -28,6 +28,7 @@ pub use self::devices::{
     SetupUi, field_ids,
 };
 pub use self::error::{SetupError, SetupErrorKind};
+pub(crate) use self::form::localize;
 pub use self::form::{Confirmation, DropdownField, Field, Form, NumberField, TextField};
 #[cfg(any(test, feature = "testing"))]
 pub use self::script::{SetupScript, ShownPage};
@@ -258,9 +259,12 @@ impl SetupContext {
         self.request.reconfigure
     }
 
-    /// The language of the user, for example `en` or `de_CH`, if the Remote told it.
+    /// The language of the user, for example `en` or `de_CH`, if the Remote told it: in the
+    /// setup request, or else in its configuration.
     ///
-    /// A flow that has its texts in several languages needs to send only this one and English.
+    /// A flow gives its texts in all its languages: the library sends the texts of the pages
+    /// and of a [`SetupError`] in this language and in English only. A text without this
+    /// language takes the same language in another region, or else English.
     pub fn language(&self) -> Option<&str> {
         self.request.language.as_deref()
     }

@@ -1,9 +1,11 @@
 //! The pages a setup flow shows to the user.
 
 use tracing::warn;
+use uc_api::model::intg::RequireUserAction;
 use uc_api::model::settings as wire;
 
 use crate::Text;
+use crate::text::for_language;
 
 /// The longest image of a confirmation page, in base64 characters.
 const MAX_IMAGE: usize = 32_768;
@@ -518,6 +520,39 @@ impl Confirmation {
                 fits
             }),
             message2: self.footer.as_ref().map(Text::to_map),
+        }
+    }
+}
+
+/// Keeps the texts of a page in the language of the user and English, see
+/// [`for_language`].
+pub(crate) fn localize(page: &mut RequireUserAction, language: &str) {
+    let text = |texts: &mut _| for_language(texts, language);
+    match page {
+        RequireUserAction::Input(page) => {
+            text(&mut page.title);
+            for setting in &mut page.settings {
+                text(&mut setting.label);
+                match &mut setting.field {
+                    wire::Field::Number(number) => number.unit.iter_mut().for_each(text),
+                    wire::Field::Dropdown(dropdown) => {
+                        dropdown
+                            .items
+                            .iter_mut()
+                            .for_each(|item| text(&mut item.label));
+                    }
+                    wire::Field::Label(label) => text(&mut label.value),
+                    wire::Field::Text(_)
+                    | wire::Field::Textarea(_)
+                    | wire::Field::Password(_)
+                    | wire::Field::Checkbox(_) => {}
+                }
+            }
+        }
+        RequireUserAction::Confirmation(page) => {
+            text(&mut page.title);
+            page.message1.iter_mut().for_each(text);
+            page.message2.iter_mut().for_each(text);
         }
     }
 }

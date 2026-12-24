@@ -53,7 +53,12 @@ async fn driver() -> (Driver, Seen) {
 }
 
 async fn start(remote: &mut TestRemote, address: &str) {
-    let data = json!({ "setup_data": { "address": address } });
+    start_in(remote, address, Value::Null).await;
+}
+
+/// Starts a setup in a language, `null` for that of the Remote.
+async fn start_in(remote: &mut TestRemote, address: &str, language: Value) {
+    let data = json!({ "setup_data": { "address": address }, "language": language });
     let response = remote.request("setup_driver", Some(data)).await.unwrap();
     assert_eq!(
         (&response["msg"], &response["code"]),
@@ -296,18 +301,19 @@ async fn an_error_of_the_flow_ends_the_setup() {
     );
 
     // A panic of the flow is an error too, and the next setup works.
-    start(&mut remote, "panic").await;
+    start_in(&mut remote, "panic", json!("de_DE")).await;
     let stop = setup_event(&mut remote).await;
     assert_eq!(
         (&stop["state"], &stop["error"]),
         (&json!("ERROR"), &json!("OTHER"))
     );
-    // The message of the library comes in the languages of its catalog.
-    let message = &stop["error_message"];
-    assert_eq!(message["en"], "The setup failed unexpectedly.");
+    // The message of the library comes in the language of the user and English.
     assert_eq!(
-        message["de_DE"],
-        "Die Einrichtung ist unerwartet fehlgeschlagen."
+        stop["error_message"],
+        json!({
+            "de_DE": "Die Einrichtung ist unerwartet fehlgeschlagen.",
+            "en": "The setup failed unexpectedly."
+        })
     );
     start(&mut remote, "10.0.0.5").await;
     assert_eq!(setup_event(&mut remote).await["state"], "WAIT_USER_ACTION");

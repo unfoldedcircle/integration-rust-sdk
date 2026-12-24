@@ -286,6 +286,15 @@ source and the fallback.
   original wording in another language.
 - `SetupUi::text` and `SetupUi::format` read the driver's own keys from the catalog of `with_texts`.
 
+**What the Remote gets.** A flow gives its texts in all its languages; the library sends each title, label, unit,
+dropdown item, message and setup error in the language of the user and in English only, as the Integration API asks.
+The language is the one of the setup request, or else the one the Remote is configured with (`language()` of the
+context). A text without that language takes the same language without a region or in another region (`de`, then
+`de_DE`, then any `de_…` for `de_AT`), under the code the Remote asked for, or else English. When that is the English
+text, as for `en_US`, it is sent once, under `en`. A text in neither keeps
+all its languages, and so does every text of a setup whose language is not known. The intro page of the metadata is
+read before a setup and keeps all languages.
+
 ## Testing a flow
 
 - **Declared pages** are plain functions: call `settings_form` and `apply_settings` with values collected into

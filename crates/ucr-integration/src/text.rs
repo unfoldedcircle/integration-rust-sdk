@@ -101,6 +101,48 @@ impl Text {
     }
 }
 
+/// Keeps the texts of a language map that the user needs, for a Remote that asked for
+/// `language`: the best text for it under that code, and English as a fallback, as the
+/// Integration API asks of a setup. If the best text is the English one, it is sent once,
+/// under `en`.
+///
+/// The best text is the one in `language`, or else in the same language: without a region,
+/// in the region of the same name, or in another region (`de`, `de_DE`, then `de_CH` for
+/// `de_AT`), or else the English one, found the same way. A text without
+/// either keeps all its languages: the Remote picks one of them.
+pub(crate) fn for_language(texts: &mut HashMap<String, String>, language: &str) {
+    let base = language.split_once('_').map_or(language, |(base, _)| base);
+    // `de`, or else `de_DE`, or else the first `de_…` in the order of the codes.
+    let variant = |texts: &HashMap<String, String>, base: &str| {
+        let main = format!("{base}_{}", base.to_uppercase());
+        let regional = texts
+            .iter()
+            .filter(|(code, _)| code.split_once('_').is_some_and(|(b, _)| b == base))
+            .min_by(|a, b| a.0.cmp(b.0));
+        let text = texts.get(base).or_else(|| texts.get(&main));
+        text.or(regional.map(|(_, text)| text)).cloned()
+    };
+    let best = texts
+        .get(language)
+        .cloned()
+        .or_else(|| variant(texts, base));
+    let english = variant(texts, "en");
+    let reduced: HashMap<String, String> = match (best, english) {
+        // The English text is the best one: once, under `en`, which every Remote falls back to.
+        (Some(best), Some(english)) if best == english => [("en".to_owned(), english)].into(),
+        (Some(best), english) => {
+            let fallback = english.map(|english| ("en".to_owned(), english));
+            [(language.to_owned(), best)]
+                .into_iter()
+                .chain(fallback)
+                .collect()
+        }
+        (None, Some(english)) => [("en".to_owned(), english)].into(),
+        (None, None) => return,
+    };
+    *texts = reduced;
+}
+
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
         Self::en(text)
@@ -124,6 +166,72 @@ mod tests {
         for key in ["english", "EN", "de-CH", "de_", "e"] {
             assert_eq!(Text::en("x").with(key, "y").invalid_language(), Some(key));
         }
+    }
+
+    fn for_language(language: &str, texts: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut texts = texts
+            .iter()
+            .map(|(code, text)| ((*code).to_owned(), (*text).to_owned()))
+            .collect();
+        super::for_language(&mut texts, language);
+        let mut texts: Vec<_> = texts.into_iter().collect();
+        texts.sort();
+        texts
+    }
+
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(code, text)| ((*code).to_owned(), (*text).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_text_for_one_language_keeps_it_and_english() {
+        let all = [("de", "Gerät"), ("en", "Device"), ("fr", "Appareil")];
+        assert_eq!(
+            for_language("de", &all),
+            pairs(&[("de", "Gerät"), ("en", "Device")])
+        );
+        // English alone.
+        assert_eq!(for_language("en", &all), pairs(&[("en", "Device")]));
+        // The English text once, under `en`, which a Remote and tests fall back to.
+        assert_eq!(for_language("en_US", &all), pairs(&[("en", "Device")]));
+        assert_eq!(
+            for_language("en_US", &[("en_US", "Color"), ("en", "Colour")]),
+            pairs(&[("en", "Colour"), ("en_US", "Color")])
+        );
+        // Another region, or the language without one, under the code that was asked for.
+        assert_eq!(
+            for_language("de_AT", &all),
+            pairs(&[("de_AT", "Gerät"), ("en", "Device")])
+        );
+        let regional = [("de_DE", "Gerät"), ("de_CH", "Gerät CH"), ("en", "Device")];
+        assert_eq!(
+            for_language("de_AT", &regional),
+            pairs(&[("de_AT", "Gerät"), ("en", "Device")])
+        );
+        assert_eq!(
+            for_language("de", &[("de_CH", "Gerät CH"), ("en", "Device")]),
+            pairs(&[("de", "Gerät CH"), ("en", "Device")])
+        );
+        assert_eq!(
+            for_language("de_DE", &regional),
+            pairs(&[("de_DE", "Gerät"), ("en", "Device")])
+        );
+        // No text in the language: English only.
+        assert_eq!(for_language("it", &all), pairs(&[("en", "Device")]));
+        let us = [("en_US", "Color"), ("en_GB", "Colour")];
+        assert_eq!(for_language("it", &us), pairs(&[("en", "Colour")]));
+        // Neither: all languages stay.
+        let neither = [("de", "Gerät"), ("fr", "Appareil")];
+        assert_eq!(for_language("it", &neither), pairs(&neither));
+        // A language without English.
+        assert_eq!(
+            for_language("de", &[("de", "Gerät")]),
+            pairs(&[("de", "Gerät")])
+        );
+        assert_eq!(for_language("de", &[]), pairs(&[]));
     }
 
     #[test]
