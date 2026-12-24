@@ -467,6 +467,57 @@ async fn refused_credentials_end_the_attempts() {
     assert_eq!(entity_state(&mut remote).await, "ON");
 }
 
+/// A Remote asks to connect, and the driver has handled it when this returns.
+async fn ask_to_connect(remote: &mut TestRemote) {
+    remote.send_event("connect", None).await.unwrap();
+    // The driver handles the messages of a Remote in order.
+    let response = remote.request("get_driver_version", None).await.unwrap();
+    assert_eq!(response["code"], 200);
+}
+
+#[tokio::test]
+async fn a_wake_during_a_refused_attempt_is_answered_by_it() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let refuse = Arc::new(tokio::sync::Notify::new());
+    let refused = refuse.clone();
+    let supervisor = Supervisor::new(&tv).run(move |_| {
+        report.send("attempt").unwrap();
+        let refused = refused.clone();
+        async move {
+            refused.notified().await;
+            Err(ConnectError::Unauthorized("token rejected".into()))
+        }
+    });
+    // The first `connect` of a session is not a wake, a later one is.
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
+    ask_to_connect(&mut remote).await;
+    let ids = json!({ "entity_ids": ["power"] });
+    remote.request("subscribe_events", Some(ids)).await.unwrap();
+    assert_eq!(next(&mut reports).await, "attempt");
+
+    // A Remote asks to connect while the attempt runs: the attempt answers it.
+    ask_to_connect(&mut remote).await;
+    refuse.notify_one();
+    nothing(&mut reports).await;
+
+    // A wake and a request to connect right behind it, as a Remote that wakes up sends them.
+    remote.send_event("enter_standby", None).await.unwrap();
+    remote.send_event("exit_standby", None).await.unwrap();
+    assert_eq!(next(&mut reports).await, "attempt");
+    ask_to_connect(&mut remote).await;
+    refuse.notify_one();
+    nothing(&mut reports).await;
+
+    // A request to connect after the rejection tries again.
+    ask_to_connect(&mut remote).await;
+    assert_eq!(next(&mut reports).await, "attempt");
+    // A retry of the driver during the attempt still makes the next one at once.
+    supervisor.retry();
+    refuse.notify_one();
+    assert_eq!(next(&mut reports).await, "attempt");
+}
+
 #[tokio::test]
 async fn a_stable_connection_that_ends_is_made_again_at_once() {
     let (driver, tv) = driver().await;

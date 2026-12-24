@@ -91,7 +91,9 @@
 //! device can also wait on [`Link::woken`] and start over itself.
 //!
 //! After [`ConnectError::Unauthorized`] the supervisor does not try again by itself, only at
-//! such a wake or `retry`.
+//! such a wake or `retry`. A wake that came while the refused attempt ran does not count:
+//! each attempt is a failed login on the device, and a device may block the driver after a
+//! number of them. A `retry` during the attempt does count, for new credentials.
 //!
 //! A driver that runs its own connection state machine reads these numbers and the formula
 //! in [`RetryPolicy`], and sets its own policy there.
@@ -479,6 +481,10 @@ impl Supervisor {
                 }
                 Ok(Err(ConnectError::Unauthorized(reason))) => {
                     warn!(device = id, reason, "the device refused the credentials");
+                    // The attempt answered the wakes that came while it ran: each attempt is
+                    // a failed login on the device. Only a wake after the rejection tries the
+                    // credentials again; a retry of the driver during the attempt still does.
+                    wanted.catch_up();
                     true
                 }
                 Err(panic) => {

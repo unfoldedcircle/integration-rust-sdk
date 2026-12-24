@@ -529,5 +529,8 @@ _Changes in the next release_
   it, instead of the whole five seconds (#229).
 - A `Supervisor` with a delay too long for its timer, such as `backoff(Duration::MAX, Duration::MAX)`, no longer
   panics: it waits for a wake or a retry (#213).
+- A `Supervisor` tried refused credentials a second time when a Remote woke the device while the refused attempt ran,
+  as with the `connect` a Remote sends right after `exit_standby`. Such a wake is now answered by the attempt; only a
+  wake after the rejection or a `retry` makes the next one (#235).
 
 ---
