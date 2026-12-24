@@ -541,6 +541,11 @@ _Changes in the next release_
 
 ### Fixed
 
+- The supervisor of a device that was removed while a Remote used it called the connect function again and again,
+  without a delay, and never ended. `Wanted::wait_for` returned at once for a removed device whose last value was the
+  one waited for; it now fails with `Error::Stopped`, as documented, and the supervisor ends.
+- A connect function that panicked in its call, before it returned its future, ended the supervisor, and the device
+  stayed `Connecting`. It now counts as a failed attempt, as a panic of the future does.
 - A voice command that a driver read together with `exit_standby`, as when the voice button wakes a Remote after the
   driver was suspended with it, could start its handler while the released connection of its supervised device was
   still being closed. The handler now starts once the connect function of that connection has ended; the answer to

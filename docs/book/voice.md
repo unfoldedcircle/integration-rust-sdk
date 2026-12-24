@@ -213,8 +213,8 @@ handler called.
 
 **After a wake.** The voice button can wake a Remote, and `voice_start` then comes right after `exit_standby`. If the
 entity belongs to a device with a supervisor whose connection was released for the standby (see
-[Devices](devices.md#connection-states)), the handler is called once the connect function of that connection has
-ended, which the release grace of the supervisor limits; the answer to `voice_start` does not wait. The audio waits for
+[Devices](devices.md#connection-states)), the handler is called at the next report of the device: the supervisor
+sends it once the connect function of that connection has ended, within its release grace; the answer to `voice_start` does not wait. The audio waits for
 the handler meanwhile, and the session timeout runs. How long the handler waits for the next connection is up to it.
 
 When the Remote that started a session sends `voice_start` for the same entity again, the running session is aborted
