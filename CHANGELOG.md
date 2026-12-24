@@ -443,6 +443,9 @@ _Changes in the next release_
 - The examples listen on ports of their own, 9091 to 9100, so that several can be configured on one Remote, and
   their intro page says what they do.
 - `UC_SETUP_TIMEOUT` overrides the setup timeout set with `IntegrationBuilder::setup_timeout`. Before, the value of the code won, and the variable could not change it.
+- A `UC_SETUP_TIMEOUT` that is not a whole number of seconds, such as `5m`, no longer stops the driver at its start: it
+  is logged as an error with the variable and the value, and the limit of `setup_timeout` applies, or none. An invalid
+  address or port still fails `bind` (#241).
 - Message tracing also hides secrets and shortens long strings next to the `cookies` of a web view: before, only
   the value of each cookie was hidden.
 - A driver whose `run` future is dropped still withdraws its mDNS advertisement, and the mDNS daemon thread stops.

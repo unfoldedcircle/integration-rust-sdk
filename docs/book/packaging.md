@@ -129,8 +129,10 @@ another host, nothing needs to be set: the defaults work.
 
 ### The environment variables
 
-An empty variable counts as not set. A value that cannot be used for the address, the port or the setup timeout makes
-`bind` fail with `Error::InvalidEnvironment`, which names the variable.
+An empty variable counts as not set. A value that cannot be used for the address or the port makes `bind` fail with
+`Error::InvalidEnvironment`, which names the variable: the driver could not be reached as intended. A setup timeout
+that is not a whole number of seconds, such as `5m`, does not stop the driver: it is logged as an error with the
+variable and the value, and the limit of `setup_timeout` applies, or none.
 
 | Variable | Setting | Default | Code or environment |
 |---|---|---|---|

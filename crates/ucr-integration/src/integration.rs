@@ -465,7 +465,8 @@ impl IntegrationBuilder {
     /// its own, which depends on the power supply, and aborts the setup. A setup that takes
     /// longer ends with the error `TIMEOUT` at the Remote, and its flow is ended as on an
     /// abort. Zero means no limit. The environment variable `UC_SETUP_TIMEOUT`, in seconds,
-    /// overrides it.
+    /// overrides it. A value of the variable that is not a whole number of seconds is logged
+    /// as an error and left out: this limit applies then.
     #[must_use]
     pub fn setup_timeout(mut self, timeout: Duration) -> Self {
         self.setup_timeout = Some(timeout);
@@ -573,7 +574,8 @@ impl IntegrationBuilder {
     /// # Errors
     ///
     /// [`Error::Bind`] if an address cannot be listened on, [`Error::InvalidEnvironment`] if
-    /// one of the variables has a value that cannot be used, [`Error::InvalidSetting`] if a
+    /// one of the variables has a value that cannot be used, except `UC_SETUP_TIMEOUT`, which
+    /// is logged as an error and left out, [`Error::InvalidSetting`] if a
     /// setting cannot be used, such as a heartbeat interval of zero, [`Error::InvalidMetadata`]
     /// if the metadata breaks a rule of the Integration API, such as an empty or too long
     /// version, a text longer than allowed, or a release date that is not `YYYY-MM-DD`.
