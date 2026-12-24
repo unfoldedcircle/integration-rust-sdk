@@ -248,7 +248,11 @@ error when the device can't be reached or refused the credentials:
 | `ConnectError` | The supervisor |
 | --- | --- |
 | `Unreachable(reason)` | reports `Unreachable` and tries again after a delay |
-| `Unauthorized(reason)` | reports `Unauthorized` and doesn't try again by itself, only at a wake or `retry` |
+| `Unauthorized(reason)` | reports `Unauthorized` and doesn't try again by itself, only at a wake after the rejection or a `retry` |
+
+Each attempt with refused credentials is a failed login on the device, and some devices block an address after a
+number of them. So a wake that came while the refused attempt ran doesn't count, as the `connect` that a Remote sends
+right after it woke up. A `retry` during the attempt does: call it when the driver got new credentials.
 
 The `Link` of one connection:
 
