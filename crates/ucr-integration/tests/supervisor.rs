@@ -236,6 +236,57 @@ async fn a_backoff_after_the_policy_keeps_its_growth_factor() {
 }
 
 #[tokio::test]
+async fn a_new_policy_applies_from_the_next_delay() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let supervisor = Supervisor::new(&tv)
+        .backoff(Duration::from_millis(100), Duration::from_secs(60))
+        .run(move |_| {
+            report.send(Instant::now()).unwrap();
+            async { Err(unreachable()) }
+        });
+    let attempt = async |reports: &mut mpsc::UnboundedReceiver<Instant>| {
+        let attempt = tokio::time::timeout(SOON, reports.recv()).await;
+        attempt.expect("an attempt in time").unwrap()
+    };
+
+    // Attempts at once, after 100 and after 200 ms: then a delay of 400 ms runs.
+    let _remote = remote(&driver).await;
+    let mut started = Vec::new();
+    for _ in 0..3 {
+        started.push(attempt(&mut reports).await);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The new delays are 50 ms each; the old ones would grow to 800 ms.
+    let policy = RetryPolicy::default().with_backoff(Duration::ZERO, Duration::ZERO);
+    supervisor.set_policy(policy);
+    started.push(attempt(&mut reports).await);
+    started.push(attempt(&mut reports).await);
+
+    // The delay that ran is kept, the next one is the new policy's.
+    let kept = started[3] - started[2];
+    assert!(kept >= Duration::from_millis(320), "{kept:?}");
+    let next = started[4] - started[3];
+    assert!(next < Duration::from_millis(300), "{next:?}");
+
+    // A delay of a minute and a retry: the attempt at once, then no more.
+    let long = Duration::from_secs(60);
+    supervisor.set_policy(RetryPolicy::default().with_backoff(long, long));
+    let retried = Instant::now();
+    supervisor.retry();
+    let after = reports_until_silent(&mut reports).await;
+    // An attempt of the short delays may have started before the retry.
+    assert!(matches!(after.len(), 1 | 2), "{after:?}");
+    assert!(after.last().unwrap().duration_since(retried) < Duration::from_millis(150));
+    nothing_more(&mut reports).await;
+}
+
+async fn nothing_more(reports: &mut mpsc::UnboundedReceiver<Instant>) {
+    let report = tokio::time::timeout(Duration::from_millis(500), reports.recv()).await;
+    assert!(report.is_err(), "unexpected attempt");
+}
+
+#[tokio::test]
 async fn a_delay_too_long_for_the_timer_waits_for_a_retry() {
     let (driver, tv) = driver().await;
     let (report, mut reports) = mpsc::unbounded_channel();

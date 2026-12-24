@@ -350,6 +350,9 @@ _Changes in the next release_
 - `ucr-integration-testing`: `TestRemote`, a simulated Remote for testing a driver without a device.
   `TestRemoteBuilder::api_version` sets the API version it reports.
   `voice_begin`, `voice_data` and `voice_end` send the binary frames of a voice command.
+- `SupervisorHandle::set_policy(policy)` replaces the retry policy of a running supervisor, for delays a user changed
+  in the setup flow. It applies from the next delay on; a delay that runs is kept, and the count of failed attempts and
+  a connection that is up are not touched. `retry()` as well makes the next attempt at once (#233).
 
 ### Changed
 
