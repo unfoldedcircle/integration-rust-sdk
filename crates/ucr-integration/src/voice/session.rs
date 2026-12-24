@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
 use super::{AudioConfig, VoiceError};
+use crate::DeviceConnection;
 use crate::engine::Command;
 use crate::engine::core::{Input, VoiceStartInfo};
 
@@ -297,6 +298,7 @@ pub(crate) fn spawn(
     handler: &ErasedVoiceHandler,
     session: u64,
     info: VoiceStartInfo,
+    released: Option<watch::Receiver<DeviceConnection>>,
     engine: mpsc::Sender<Command>,
 ) -> VoiceLink {
     let (audio, audio_rx) = mpsc::channel(AUDIO_QUEUE);
@@ -312,6 +314,14 @@ pub(crate) fn spawn(
         ended: false,
     };
     let call = handler(voice_session);
+    // The audio waits in the queue meanwhile; the timeout and an abort count from now.
+    let call = Box::pin(async move {
+        if let Some(mut connection) = released {
+            // Any report, also when the device is gone: the old connection is over.
+            let _ = connection.changed().await;
+        }
+        call.await
+    });
     tokio::spawn(run(call, session, timeout, engine, aborted.clone()));
     VoiceLink { audio, aborted }
 }
@@ -401,6 +411,11 @@ mod tests {
 
     impl Fixture {
         fn start() -> Self {
+            Self::start_after(None)
+        }
+
+        /// Starts a session whose handler waits for the next report of a released device.
+        fn start_after(released: Option<watch::Receiver<DeviceConnection>>) -> Self {
             let (engine_tx, engine) = mpsc::channel(8);
             let info = VoiceStartInfo {
                 entity_id: "va-1".to_owned(),
@@ -410,7 +425,7 @@ mod tests {
                 speech_response: true,
                 timeout: TIMEOUT,
             };
-            let link = spawn(&erase(handler), 5, info, engine_tx);
+            let link = spawn(&erase(handler), 5, info, released, engine_tx);
             Self { link, engine }
         }
 
@@ -470,6 +485,32 @@ mod tests {
             }
         );
         assert_eq!(session.result().await, Ok(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_handler_of_a_released_device_starts_at_its_next_report() {
+        let (connection, released) = watch::channel(DeviceConnection::Connected);
+        let mut session = Fixture::start_after(Some(released));
+        // The audio waits for the handler.
+        let chunk = AudioItem::Chunk(Bytes::from_static(&[9, 9]));
+        session.link.audio.send(chunk).await.unwrap();
+        session.link.audio.send(AudioItem::End).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(session.engine.try_recv().is_err(), "the handler started");
+
+        // The connect function of the released connection has ended.
+        connection.send_replace(DeviceConnection::Disconnected);
+        assert_eq!(session.report().await, VoiceReport::Ready);
+        assert_eq!(
+            session.report().await,
+            VoiceReport::Transcript("2 bytes".into())
+        );
+
+        // A device that is gone does not hold the handler back.
+        let (connection, released) = watch::channel(DeviceConnection::Connected);
+        let mut session = Fixture::start_after(Some(released));
+        drop(connection);
+        assert_eq!(session.report().await, VoiceReport::Ready);
     }
 
     #[tokio::test]

@@ -541,6 +541,10 @@ _Changes in the next release_
 
 ### Fixed
 
+- A voice command that a driver read together with `exit_standby`, as when the voice button wakes a Remote after the
+  driver was suspended with it, could start its handler while the released connection of its supervised device was
+  still being closed. The handler now starts once the connect function of that connection has ended; the answer to
+  `voice_start` is still sent at once, and the audio waits for the handler (#248).
 - A command that a driver read together with `exit_standby`, as the button press that wakes a Remote after the driver
   was suspended with it, reached its handler before the connection of its supervised device and got 503. A device with
   a supervisor that is wanted and `Disconnected` is about to connect: a command for it now waits for the connection,
