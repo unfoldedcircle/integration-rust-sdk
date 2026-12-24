@@ -44,20 +44,16 @@ pub enum DeviceConnection {
 }
 
 impl DeviceConnection {
-    /// Whether Remotes see the entities of the device as unavailable in this connection,
-    /// given whether they did before. Connecting changes nothing: a device that connects at
-    /// once would otherwise make its entities unavailable for a moment.
-    pub(crate) fn hides_entities(self, hidden_before: bool) -> bool {
+    /// The failure Remotes see for the device in this connection, given the one they saw
+    /// before: they see its entities as unavailable while there is one. Connecting changes
+    /// nothing: a device that connects at once would otherwise make its entities unavailable
+    /// for a moment, and a retry of a device that cannot be reached is not a sign of it.
+    pub(crate) fn failure_after(self, before: Option<Self>) -> Option<Self> {
         match self {
-            Self::Connecting => hidden_before,
-            Self::Unreachable | Self::Unauthorized => true,
-            Self::Connected | Self::Disconnected => false,
+            Self::Connecting => before,
+            Self::Unreachable | Self::Unauthorized => Some(self),
+            Self::Connected | Self::Disconnected => None,
         }
-    }
-
-    /// Whether the driver cannot use the device: it cannot reach it, or was refused.
-    pub(crate) fn failed(self) -> bool {
-        matches!(self, Self::Unreachable | Self::Unauthorized)
     }
 
     /// The reason an error names for a device in this connection, if the device cannot be

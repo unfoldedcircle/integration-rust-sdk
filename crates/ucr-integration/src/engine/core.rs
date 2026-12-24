@@ -526,9 +526,9 @@ struct DeviceRecord {
     connection: DeviceConnection,
     /// Whether the driver reported a connection: before, `connection` is only the start value.
     reported: bool,
-    /// Whether Remotes see the entities as unavailable, see
-    /// [`DeviceConnection::hides_entities`].
-    hidden: bool,
+    /// The failure the driver reported last, kept while it connects again: Remotes see the
+    /// entities as unavailable meanwhile, see [`DeviceConnection::failure_after`].
+    failure: Option<DeviceConnection>,
     entities: BTreeSet<String>,
     /// Whether a Remote uses one of the entities, as the driver was told last.
     wanted: bool,
@@ -568,10 +568,17 @@ impl Hub {
 
 impl DeviceRecord {
     /// Whether the device is a hub that the driver is loading: a Remote uses it, the full
-    /// list is not there, and the driver did not report that it cannot use the hub.
+    /// list is not there, and the driver did not report that it cannot use the hub, also not
+    /// before the attempt that runs: a hub that cannot be reached is not waited for at each
+    /// retry.
     fn loading(&self) -> bool {
         let unloaded = self.hub.as_ref().is_some_and(|hub| !hub.loaded);
-        unloaded && self.wanted && !self.connection.failed()
+        unloaded && self.wanted && self.failure.is_none()
+    }
+
+    /// Whether Remotes see the entities as unavailable.
+    fn hidden(&self) -> bool {
+        self.failure.is_some()
     }
 
     /// The hub is not loaded anymore: its connection ended. A refresh that runs is ended.
@@ -626,7 +633,7 @@ fn unloaded_reason(devices: &BTreeMap<String, DeviceRecord>) -> Option<ErrorCode
         .peekable();
     never.peek()?;
     let never: Vec<&DeviceRecord> = never.collect();
-    let reported = |connection| never.iter().any(|device| device.connection == connection);
+    let reported = |failure| never.iter().any(|device| device.failure == Some(failure));
     Some(if never.iter().any(|device| device.loading()) {
         ErrorCode::EntitiesLoading
     } else if reported(DeviceConnection::Unauthorized) {
@@ -655,7 +662,7 @@ fn effective(
 ) -> Map<String, Value> {
     let device = record.device.as_ref().and_then(|d| devices.get(d));
     let mut attributes = record.attributes.clone();
-    if device.is_some_and(|device| device.hidden) {
+    if device.is_some_and(DeviceRecord::hidden) {
         attributes.insert(STATE.to_owned(), UNAVAILABLE.into());
     }
     attributes
@@ -806,7 +813,7 @@ impl Core {
             instance,
             connection: DeviceConnection::Disconnected,
             reported: false,
-            hidden: false,
+            failure: None,
             entities: BTreeSet::new(),
             wanted: false,
             supervised: false,
@@ -1821,8 +1828,9 @@ impl Core {
         if before == connection {
             return;
         }
-        let hidden = connection.hides_entities(device.hidden);
-        if std::mem::replace(&mut device.hidden, hidden) != hidden {
+        let hidden = device.hidden();
+        device.failure = connection.failure_after(device.failure);
+        if device.hidden() != hidden {
             // The entities become unavailable, or show their state again.
             for entity in device.entities.clone() {
                 let attributes = effective(&self.devices, &self.entities[&entity]);
@@ -1911,14 +1919,13 @@ impl Core {
                 wanted |= uses;
             }
             let changed = wanted != device.wanted;
-            if changed
-                && !wanted
-                && device.supervised
-                && device.connection == DeviceConnection::Connected
-            {
-                device.released = true;
-                // The supervisor closes the connection: what the registry has gets old.
+            if changed && !wanted && device.supervised {
+                // The supervisor closes the connection, or ends the attempt that makes it: what
+                // the registry has gets old, also a list read before the connection was up.
                 device.unload(id, effects);
+                if device.connection == DeviceConnection::Connected {
+                    device.released = true;
+                }
             }
             device.wanted = wanted;
             if changed || woken {
@@ -1958,7 +1965,7 @@ impl Core {
     fn publish(&mut self, id: &str, mut changed: Map<String, Value>, effects: &mut Vec<Effect>) {
         let device = self.entities.get(id).and_then(|r| r.device.as_ref());
         let device = device.and_then(|d| self.devices.get(d));
-        if device.is_some_and(|device| device.hidden) {
+        if device.is_some_and(DeviceRecord::hidden) {
             changed.remove(STATE);
         }
         self.send_change(id, &changed, effects);
@@ -2316,10 +2323,12 @@ impl Core {
                 self.end_holds_of(conn, effects);
             }
             Ok(R2Event::Disconnect) => {
+                self.remotes_changed |= session.connected;
                 session.connected = false;
                 self.end_holds_of(conn, effects);
             }
             Ok(R2Event::Connect) => {
+                self.remotes_changed |= !session.connected;
                 session.connected = true;
                 // The Remote asks to connect again: each device it uses wakes up, also when it
                 // used it already, so that a device that cannot be reached is tried again at
@@ -2720,7 +2729,7 @@ impl Core {
                         id: RemoteId(conn),
                         hostname: session.remote.hostname.clone(),
                         language: session.remote.language.clone(),
-                        awake: !session.standby,
+                        awake: !session.standby && session.connected,
                         subscribed: subscribed.clone(),
                     }
                 });
@@ -6623,18 +6632,40 @@ mod tests {
             connection(&mut core, "home", Connected);
             assert!(!waits(&mut core));
 
-            // A lost connection: the hub is not waited for while it cannot be reached, and
-            // has to load again afterwards.
+            // A lost connection: the hub is not waited for while it cannot be reached, also
+            // not during the attempts to reach it again, and has to load again
+            // afterwards.
             connection(&mut core, "home", Unreachable);
             assert!(!waits(&mut core));
             connection(&mut core, "home", Connecting);
-            assert!(waits(&mut core));
+            assert!(!waits(&mut core));
             connection(&mut core, "home", Unauthorized);
             assert!(!waits(&mut core));
+            connection(&mut core, "home", Connecting);
+            assert!(!waits(&mut core));
+            connection(&mut core, "home", Connected);
+            assert!(waits(&mut core));
             // A repeated report ends the load as well.
             connection(&mut core, "home", Connecting);
             full(&mut core);
             connection(&mut core, "home", Connecting);
+            assert!(waits(&mut core));
+        }
+
+        #[test]
+        fn a_release_unloads_a_hub_that_was_loaded_before_it_was_connected() {
+            let mut core = core_with_hub();
+            let supervise = Input::Supervise {
+                device: "home".into(),
+                instance: T,
+            };
+            core.handle(supervise);
+            connection(&mut core, "home", Connecting);
+            replace_all(&mut core, Vec::new());
+            assert!(!waits(&mut core));
+            // The supervisor ends the attempt: the list is of a connection that is not made.
+            core.handle(event(1, "enter_standby"));
+            core.handle(event(1, "exit_standby"));
             assert!(waits(&mut core));
         }
 
@@ -6834,6 +6865,10 @@ mod tests {
             let effects = ask(&mut core, 1, 8, "get_available_entities");
             assert_eq!(error(&effects), unavailable("DEVICE_UNREACHABLE"));
             assert_eq!(data(&effects[0])["message"], "the hub cannot be reached");
+            // Also while the driver tries again.
+            connection(&mut core, "home", Connecting);
+            let effects = ask(&mut core, 1, 8, "get_available_entities");
+            assert_eq!(error(&effects), unavailable("DEVICE_UNREACHABLE"));
             connection(&mut core, "home", Unauthorized);
             let effects = ask(&mut core, 1, 9, "get_entity_states");
             assert_eq!(error(&effects), unavailable("DEVICE_UNAUTHORIZED"));
@@ -7140,6 +7175,13 @@ mod tests {
             core.handle(event(1, "enter_standby"));
             assert_eq!(core.take_remotes(), None);
             core.handle(event(1, "exit_standby"));
+            assert!(core.take_remotes().unwrap()[0].awake);
+            // A Remote that asked the driver to disconnect uses no entities either.
+            core.handle(event(1, "disconnect"));
+            assert!(!core.take_remotes().unwrap()[0].awake);
+            core.handle(event(1, "disconnect"));
+            assert_eq!(core.take_remotes(), None);
+            core.handle(event(1, "connect"));
             assert!(core.take_remotes().unwrap()[0].awake);
 
             // All entities but one.

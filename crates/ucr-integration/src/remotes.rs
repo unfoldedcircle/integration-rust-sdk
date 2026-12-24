@@ -93,7 +93,8 @@ pub struct RemoteInfo {
     /// The language of the Remote, such as `en_US` or `de_CH`, if it reported one. The library
     /// asks again when the Remote wakes up or asks to connect, since the user can change it.
     pub language: Option<String>,
-    /// Whether the Remote is awake: not in standby.
+    /// Whether the Remote uses its entities: it is not in standby, and it has not asked the
+    /// driver to disconnect (`disconnect` without a `connect` since).
     pub awake: bool,
     /// What the Remote subscribed to.
     pub subscribed: Subscribed,
