@@ -27,7 +27,12 @@ const DEFAULT_PAGE: u32 = 1;
 const DEFAULT_LIMIT: u32 = 10;
 /// The largest number of items of a page; a Remote that asks for more gets this many.
 const MAX_LIMIT: u32 = 100;
-/// The most characters of the id, the texts, the class and the type of a media item.
+/// The most characters of the id of a media item.
+pub(crate) const MAX_ID: usize = 2048;
+/// The most characters of the id of a media item for a Remote before Core-API 0.62.1, which
+/// refuses the whole answer if a single id is longer.
+pub(crate) const MAX_ID_OLD_REMOTE: usize = 255;
+/// The most characters of the texts, the class and the type of a media item.
 const MAX_TEXT: usize = 255;
 /// The most characters of the thumbnail of a media item.
 const MAX_THUMBNAIL: usize = 32_768;
@@ -199,8 +204,9 @@ impl SearchRequest {
 /// ```
 ///
 /// An item is sent as the Integration API defines it; lengths count characters:
-/// - The title must not be empty, and the id has at most 255 characters: an item without
-///   them is not sent, with a warning.
+/// - The title must not be empty, and the id has at most 2048 characters: an item without
+///   them is not sent, with a warning. A Remote with firmware 2.15.0 or older gets only
+///   items whose id has at most 255 characters.
 /// - A title, subtitle, artist or album over 255 characters is cut to 255.
 /// - A class or type over 255 characters, or a thumbnail over 32768, is not sent: cut, it
 ///   would name something else.
@@ -509,16 +515,16 @@ fn pagination(paging: Paging, returned: usize, total: Option<u32>) -> Value {
 }
 
 /// Puts an item in the shape the API defines for it. Returns `false` for an item that cannot
-/// be sent: one without a title, or with an id that is too long.
-fn conform(item: &mut MediaItem) -> bool {
+/// be sent: one without a title, or with an id over `max_id` characters.
+fn conform(item: &mut MediaItem, max_id: usize) -> bool {
     let media_id = &item.media_id;
     if item.title.is_empty() {
         warn!(%media_id, "a media item without a title is not sent");
         return false;
     }
-    if item.media_id.chars().count() > MAX_TEXT {
+    if item.media_id.chars().count() > max_id {
         let media_id: String = item.media_id.chars().take(40).collect();
-        warn!(%media_id, "a media item whose id is over {MAX_TEXT} characters is not sent");
+        warn!(%media_id, "a media item whose id is over {max_id} characters is not sent");
         return false;
     }
     cut(media_id, "title", &mut item.title);
@@ -560,8 +566,8 @@ fn cut(media_id: &str, name: &str, text: &mut String) {
 
 /// The items of an answer that can be sent, at most `limit` of them: the page the Remote asked
 /// for.
-fn conform_page(items: &mut Vec<MediaItem>, limit: u32) {
-    items.retain_mut(conform);
+fn conform_page(items: &mut Vec<MediaItem>, limit: u32, max_id: usize) {
+    items.retain_mut(|item| conform(item, max_id));
     if items.len() > limit as usize {
         warn!(
             returned = items.len(),
@@ -579,11 +585,12 @@ fn drop_items(item: &mut MediaItem, what: &str) {
 }
 
 type BrowserCall = Pin<Box<dyn Future<Output = Result<MediaAnswer, CommandError>> + Send>>;
-/// A [`MediaBrowser`] of any type.
-pub(crate) type ErasedBrowser = Arc<dyn Fn(MediaQuery) -> BrowserCall + Send + Sync>;
+/// A [`MediaBrowser`] of any type. Called with the request and the most characters of an id that
+/// its Remote takes.
+pub(crate) type ErasedBrowser = Arc<dyn Fn(MediaQuery, usize) -> BrowserCall + Send + Sync>;
 
 pub(crate) fn erase(browser: Arc<impl MediaBrowser>) -> ErasedBrowser {
-    Arc::new(move |query| {
+    Arc::new(move |query, max_id| {
         let browser = browser.clone();
         Box::pin(async move {
             match query {
@@ -591,13 +598,13 @@ pub(crate) fn erase(browser: Arc<impl MediaBrowser>) -> ErasedBrowser {
                     let paging = request.paging;
                     let mut result = browser.browse(request).await?;
                     // An answer without its item is no answer.
-                    if !conform(&mut result.media) {
+                    if !conform(&mut result.media, max_id) {
                         return Err(CommandError::Failed(
                             "the browsed media item cannot be sent".into(),
                         ));
                     }
                     if let Some(children) = &mut result.media.items {
-                        conform_page(children, paging.limit);
+                        conform_page(children, paging.limit, max_id);
                         for child in children {
                             drop_items(child, "a child of a browsed item");
                         }
@@ -610,7 +617,7 @@ pub(crate) fn erase(browser: Arc<impl MediaBrowser>) -> ErasedBrowser {
                 MediaQuery::Search(request) => {
                     let paging = request.paging;
                     let mut result = browser.search(request).await?;
-                    conform_page(&mut result.items, paging.limit);
+                    conform_page(&mut result.items, paging.limit, max_id);
                     for item in &mut result.items {
                         drop_items(item, "a search result");
                     }
@@ -623,16 +630,23 @@ pub(crate) fn erase(browser: Arc<impl MediaBrowser>) -> ErasedBrowser {
     })
 }
 
+/// The request a media browser answers: who asked, and for which entity.
+pub(crate) struct Asked {
+    pub(crate) conn: ConnId,
+    pub(crate) req_id: u32,
+    pub(crate) entity_id: String,
+}
+
 /// Starts the task that runs a browser for a request and reports the answer to the engine.
 pub(crate) fn spawn(
     browser: &ErasedBrowser,
     query: MediaQuery,
-    conn: ConnId,
-    req_id: u32,
+    max_id: usize,
+    asked: Asked,
     deadline: Duration,
     engine: mpsc::Sender<Command>,
 ) {
-    let call = browser(query);
+    let call = browser(query, max_id);
     tokio::spawn(async move {
         // The browser is driver code: neither a panic nor a hang may go unanswered. Unwind
         // safety: nothing of the call is used after a panic.
@@ -651,8 +665,9 @@ pub(crate) fn spawn(
             }
         };
         let finished = Input::MediaFinished {
-            conn,
-            req_id,
+            conn: asked.conn,
+            req_id: asked.req_id,
+            entity_id: asked.entity_id,
             result,
         };
         // An error means the engine has stopped.
@@ -749,14 +764,14 @@ mod tests {
         }
         let browser = erase(Arc::new(Nested));
         let Ok(MediaAnswer::Browse(browsed)) =
-            browser(MediaQuery::Browse(BrowseRequest::new())).await
+            browser(MediaQuery::Browse(BrowseRequest::new()), MAX_ID).await
         else {
             panic!("no browse answer");
         };
         assert_eq!(browsed["media"]["items"][0]["media_id"], "a");
         assert!(browsed["media"]["items"][0].get("items").is_none());
         let query = MediaQuery::Search(SearchRequest::new("x"));
-        let Ok(MediaAnswer::Search(found)) = browser(query).await else {
+        let Ok(MediaAnswer::Search(found)) = browser(query, MAX_ID).await else {
             panic!("no search answer");
         };
         assert!(found["media"][0].get("items").is_none());
@@ -772,7 +787,7 @@ mod tests {
             .media_class("c".repeat(256))
             .media_type("")
             .thumbnail("t".repeat(32_769));
-        assert!(conform(&mut item));
+        assert!(conform(&mut item, MAX_ID));
         // Cut by characters, not bytes.
         assert_eq!(item.title, "é".repeat(255));
         assert_eq!(item.subtitle.as_deref(), Some(&*"é".repeat(255)));
@@ -787,17 +802,58 @@ mod tests {
         }
 
         // At the limits.
-        let mut item = MediaItem::new("i".repeat(255), "x".repeat(255))
+        let mut item = MediaItem::new("é".repeat(2048), "x".repeat(255))
             .media_type("m".repeat(255))
             .thumbnail("t".repeat(32_768));
         let kept = item.clone();
-        assert!(conform(&mut item));
+        assert!(conform(&mut item, MAX_ID));
         assert_eq!(item, kept);
 
-        assert!(!conform(&mut MediaItem::new("id", "")));
-        assert!(!conform(&mut MediaItem::new("i".repeat(256), "Title")));
+        assert!(!conform(&mut MediaItem::new("id", ""), MAX_ID));
+        assert!(!conform(
+            &mut MediaItem::new("i".repeat(2049), "Title"),
+            MAX_ID
+        ));
         // An empty id is allowed, for an item that cannot be played.
-        assert!(conform(&mut MediaItem::new("", "Library")));
+        assert!(conform(&mut MediaItem::new("", "Library"), MAX_ID));
+    }
+
+    #[tokio::test]
+    async fn an_older_remote_gets_only_items_with_a_short_id() {
+        struct Long;
+        impl MediaBrowser for Long {
+            async fn browse(&self, request: BrowseRequest) -> Result<BrowseResult, CommandError> {
+                let id = request.media_id.unwrap_or_default();
+                Ok(BrowseResult::new(MediaItem::new(id, "Root").items(items())))
+            }
+            async fn search(&self, _: SearchRequest) -> Result<SearchResult, CommandError> {
+                Ok(SearchResult::new(items()))
+            }
+        }
+        fn items() -> [MediaItem; 2] {
+            [255, 256].map(|length| MediaItem::new("i".repeat(length), "Track"))
+        }
+        let browser = erase(Arc::new(Long));
+        for (max_id, sent) in [(MAX_ID, 2), (MAX_ID_OLD_REMOTE, 1)] {
+            let query = MediaQuery::Browse(BrowseRequest::new());
+            let Ok(MediaAnswer::Browse(browsed)) = browser(query, max_id).await else {
+                panic!("no browse answer");
+            };
+            assert_eq!(browsed["media"]["items"].as_array().unwrap().len(), sent);
+            assert_eq!(browsed["pagination"]["limit"], sent);
+
+            let query = MediaQuery::Search(SearchRequest::new("x"));
+            let Ok(MediaAnswer::Search(found)) = browser(query, max_id).await else {
+                panic!("no search answer");
+            };
+            assert_eq!(found["media"].as_array().unwrap().len(), sent);
+
+            // The browsed item itself.
+            let mut request = BrowseRequest::new();
+            request.media_id = Some("i".repeat(256));
+            let answer = browser(MediaQuery::Browse(request), max_id).await;
+            assert_eq!(answer.is_ok(), max_id == MAX_ID);
+        }
     }
 
     #[tokio::test]
@@ -820,7 +876,8 @@ mod tests {
         let browser = erase(Arc::new(Many));
         let mut request = BrowseRequest::new();
         request.paging = Paging::new(1, 5);
-        let Ok(MediaAnswer::Browse(browsed)) = browser(MediaQuery::Browse(request)).await else {
+        let Ok(MediaAnswer::Browse(browsed)) = browser(MediaQuery::Browse(request), MAX_ID).await
+        else {
             panic!("no browse answer");
         };
         let items = browsed["media"]["items"].as_array().unwrap();
@@ -832,7 +889,7 @@ mod tests {
         assert_eq!(browsed["pagination"]["limit"], 5);
 
         let Ok(MediaAnswer::Search(found)) =
-            browser(MediaQuery::Search(SearchRequest::new("x"))).await
+            browser(MediaQuery::Search(SearchRequest::new("x")), MAX_ID).await
         else {
             panic!("no search answer");
         };
@@ -841,7 +898,7 @@ mod tests {
         // The browsed item itself cannot be sent: the request fails.
         let mut request = BrowseRequest::new();
         request.media_id = Some("untitled".into());
-        let answer = browser(MediaQuery::Browse(request)).await;
+        let answer = browser(MediaQuery::Browse(request), MAX_ID).await;
         assert!(matches!(answer, Err(CommandError::Failed(_))), "{answer:?}");
     }
 
@@ -910,12 +967,25 @@ mod tests {
     async fn answer(query: MediaQuery) -> Result<MediaAnswer, CommandError> {
         let (engine, mut inputs) = mpsc::channel(1);
         let browser = erase(Arc::new(Library));
-        spawn(&browser, query, 4, 9, Duration::from_millis(50), engine);
+        let asked = Asked {
+            conn: 4,
+            req_id: 9,
+            entity_id: "player".into(),
+        };
+        spawn(
+            &browser,
+            query,
+            MAX_ID,
+            asked,
+            Duration::from_millis(50),
+            engine,
+        );
         match inputs.recv().await {
             Some(Command::Input(Input::MediaFinished {
                 conn: 4,
                 req_id: 9,
                 result,
+                ..
             })) => result,
             _ => panic!("the task reports the answer"),
         }

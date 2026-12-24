@@ -51,8 +51,9 @@ pub enum SelectState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SelectUpdate {
     state: Option<SelectState>,
-    current_option: Option<String>,
-    options: Option<Vec<String>>,
+    // `Some(None)` withdraws the attribute.
+    current_option: Option<Option<String>>,
+    options: Option<Option<Vec<String>>>,
 }
 
 impl SelectUpdate {
@@ -71,14 +72,29 @@ impl SelectUpdate {
     /// Sets the option that is selected.
     #[must_use]
     pub fn current_option(mut self, option: impl Into<String>) -> Self {
-        self.current_option = Some(option.into());
+        self.current_option = Some(Some(option.into()));
         self
     }
 
     /// Sets the options to choose from.
     #[must_use]
     pub fn options<S: Into<String>>(mut self, options: impl IntoIterator<Item = S>) -> Self {
-        self.options = Some(options.into_iter().map(Into::into).collect());
+        self.options = Some(Some(options.into_iter().map(Into::into).collect()));
+        self
+    }
+
+    /// Withdraws the current option: the Remote no longer shows one, such as while the device
+    /// does not report it.
+    #[must_use]
+    pub fn no_current_option(mut self) -> Self {
+        self.current_option = Some(None);
+        self
+    }
+
+    /// Withdraws the list of options.
+    #[must_use]
+    pub fn no_options(mut self) -> Self {
+        self.options = Some(None);
         self
     }
 }
@@ -211,6 +227,15 @@ mod tests {
                     .current_option("HDMI 2")
             ),
             json!({ "state": "ON", "options": ["HDMI 1", "HDMI 2"], "current_option": "HDMI 2" })
+        );
+        assert_eq!(
+            attributes(
+                SelectUpdate::new()
+                    .state(SelectState::Unavailable)
+                    .no_current_option()
+                    .no_options()
+            ),
+            json!({ "state": "UNAVAILABLE", "current_option": null, "options": null })
         );
         assert_eq!(
             attributes(SelectState::Unavailable.into()),

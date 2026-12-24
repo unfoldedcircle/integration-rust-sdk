@@ -121,6 +121,7 @@ with a `VoiceSession`:
 | `audio()` | the `AudioConfig` of the audio the Remote sends |
 | `profile_id()` | the profile the user chose, if the entity has profiles |
 | `wants_speech_response()` | whether the Remote wants a spoken answer |
+| `timeout()` | the time limit of the session, see [Limits](#limits) |
 
 Parameters the Remote leaves out have the defaults of `AudioConfig::default()`. The format of a session is the one of
 `audio()`, not the one the entity asked for.
@@ -153,10 +154,13 @@ for example `audio/mpeg`.
 **The end.** The session ends when the handler returns:
 
 - `Ok(())` sends the event `finished`.
-- An error sends the event `error` with the code and the message of the `VoiceError`. The Remote shows it.
+- An error sends the event `error` with the code and the message of the `VoiceError`. The Remote shows it. It ends the
+  session on the Remote as well: no `finished` follows, and the driver does not need one. When an assistant reports an
+  error and then the end of its run, return at the error.
 - A panic is caught and sends `error` with `UNEXPECTED_ERROR`. This needs unwinding: built with `panic = "abort"`, the
   driver ends instead.
-- A handler that runs longer than the session timeout is dropped, and the Remote gets `error` with `TIMEOUT`.
+- A handler that runs longer than the session timeout is dropped, and the Remote gets `error` with `TIMEOUT`. The
+  timeout counts from `voice_start`; `timeout()` returns it, so that the driver can give its assistant the same limit.
 
 | `VoiceError` | Code | Meaning |
 | --- | --- | --- |
@@ -206,6 +210,12 @@ with code 200 before it calls the handler, not after. A handler can connect to i
 Remote starts to record only after `ready`. The driver answers `voice_start` without a session id, or with a sample
 format that does not exist, with 400, and any other command for the entity with 501. In none of these cases is the
 handler called.
+
+**After a wake.** The voice button can wake a Remote, and `voice_start` then comes right after `exit_standby`. If the
+entity belongs to a device with a supervisor whose connection was released for the standby (see
+[Devices](devices.md#connection-states)), the handler is called once the connect function of that connection has
+ended, which the release grace of the supervisor limits; the answer to `voice_start` does not wait. The audio waits for
+the handler meanwhile, and the session timeout runs. How long the handler waits for the next connection is up to it.
 
 When the Remote that started a session sends `voice_start` for the same entity again, the running session is aborted
 without events, a warning is logged, and the new session starts.

@@ -11,6 +11,55 @@ _Changes in the next release_
 
 ### Added
 
+- Hubs: `IntegrationHandle::add_hub(id)` adds a device whose entities are known only after the driver has connected
+  to it, and returns a `HubHandle` (module `hub`). A hub is wanted while a Remote is connected, awake and has not asked
+  to disconnect, also without entities and without a subscription. Wakes, releases and the supervisor work as for any
+  device, through `HubHandle::device()`. See the new chapter "Hubs" of the cookbook and the example `hub` (#230).
+- `HubHandle::entity_list()` gives the entities of a hub as an `EntityList`, in one step: `put`, `put_media_player` and
+  `put_voice_assistant` collect the entities, `apply()` adds new ones and changes the ones that differ, and
+  `replace_all()` also removes the entities of the hub that are not in the list. An entity that is the same sends
+  nothing, and a list counts once toward what waits to be sent to a Remote, however long it is. An entity the hub has
+  already keeps its handler, and the handle the list returns is one more handle of it (#230).
+- An answer about entities waits for a hub that is loading. The library knows whether a hub is loaded: from
+  `replace_all` until the driver reports a connection other than `Connected`, or until a hub with a supervisor stops
+  being wanted. While a Remote uses a hub that is not loaded, `get_available_entities` and `get_entity_states` are
+  answered when the hub is loaded, at most after `IntegrationBuilder::refresh_wait`, 5 seconds by default; zero turns
+  the wait off. Only the answer waits. A hub that is unreachable or refused the credentials is not waited for. While the
+  entity states of a Remote wait, it is sent no `entity_change`: the answer has every state (#230).
+- A driver that has no entity because a hub was never loaded answers `get_available_entities` and
+  `get_entity_states` with status 503 and a reason, instead of an empty list (#230).
+- `HubHandle::set_refresh(refresh)` sets a `Refresh` function that the library calls before it answers one of the two
+  requests for a hub that is loaded, for a hub that does not tell about every added or removed device. One refresh of
+  a hub runs at a time; `RefreshRequest` tells which request it is for (#230).
+- `ErrorCode`: the text code of an error response as a typed, non-exhaustive enum, each with its status code. New
+  codes, all with status 503: `DEVICE_UNREACHABLE`, `DEVICE_UNAUTHORIZED` and `ENTITIES_LOADING`, next to the generic
+  `SERVICE_UNAVAILABLE`. `CommandError::code()` is public and returns the `ErrorCode`, and
+  `CommandError::DeviceUnreachable` and `DeviceUnauthorized` let a handler name the reason itself. A client that does not
+  know a text code acts on the status code, which the Remote does today (#230).
+- `DeviceConnection::Unauthorized`: the device refused the credentials of the driver. Its entities are unavailable, as
+  for `Unreachable`, and an error names `DEVICE_UNAUTHORIZED` (#230).
+- `IntegrationHandle::remotes()` returns the Remotes that are connected and authenticated, as a value that can be
+  waited on: `RemoteInfo` with an id, the host name, the language, whether the Remote is awake, and what it subscribed
+  to (`Subscribed`), also ids of entities that do not exist. The library asks a Remote for its localization again at
+  each `connect` and at each end of a standby, since the Integration API has no event for a changed language (#230).
+- `MediaPlayerUpdate::replace_media()`: for a device that reports the whole media with each change. What the update
+  gives of the media information is set, everything else of it is cleared, whatever the order of the calls. A position
+  without its time keeps getting the time from the library; without a position, both are cleared. The images are not
+  part of it and stay as they are. With `clear_media()` and a position, the time was cleared, and the Remote got the
+  position without a time (#239).
+- Typed updates can withdraw an attribute that the device no longer gives: the update sends `null`, and the Remote no
+  longer shows a value. `LightUpdate::no_brightness`, `no_color` (hue and saturation) and `no_color_temperature`;
+  `CoverUpdate::no_position`; `ClimateUpdate::no_current_temperature` and `no_target_temperature`;
+  `SelectUpdate::no_current_option` and `no_options`; `MediaPlayerUpdate::clear_volume`, `clear_muted`,
+  `clear_repeat`, `clear_shuffle`, `clear_source`, `clear_source_list`, `clear_sound_mode` and
+  `clear_sound_mode_list`. Before, a typed update could only set them, and the last value stayed (#223).
+- `CoverUpdate::tilt_position(percent)` and `no_tilt_position()` report the tilt position of a cover, 0 to 100. The
+  Integration API marks tilt as planned: a Remote may not show it yet, and there is no tilt feature or command (#223).
+- `Wanted::released()` waits until a device stops being wanted, also when it is wanted again by now: a driver that
+  was suspended with the Remote finds `enter_standby` and `exit_standby` at once, and `changed()` sees no change
+  (#229).
+- `VoiceSession::timeout()`: the time limit of a voice session, the `timeout` of `voice_start` or 30 seconds. A driver
+  passes it on to its assistant, so that a run there ends with the session (#222).
 - The HOME button of a web view can have an action: `Webview::with_button(PhysicalButton::Home, action)` takes any
   action but `Pass`, for example `WebviewKey::BrowserHome` for a page that handles HOME itself. New
   `WebviewFunction::Home`, what HOME does by default, and `WebviewKey::BrowserHome`. A long press of HOME always closes
@@ -306,9 +355,40 @@ _Changes in the next release_
 - `ucr-integration-testing`: `TestRemote`, a simulated Remote for testing a driver without a device.
   `TestRemoteBuilder::api_version` sets the API version it reports.
   `voice_begin`, `voice_data` and `voice_end` send the binary frames of a voice command.
+- `SupervisorHandle::set_policy(policy)` replaces the retry policy of a running supervisor, for delays a user changed
+  in the setup flow. It applies from the next delay on; a delay that runs is kept, and the count of failed attempts and
+  a connection that is up are not touched. `retry()` as well makes the next attempt at once (#233).
+- `bind` takes the token Remotes must authenticate with from `UC_INTEGRATION_WEBSOCKET_TOKEN` when none is set in code,
+  so that whoever runs an external driver, for example in a container, can set it. `auth_token` in code wins; an empty
+  variable counts as not set. The value is not logged (#246).
 
 ### Changed
 
+- The texts of setup pages, the message of a page that asks again, and the message of a setup error are sent in the
+  language of the user and in English only, as the Integration API asks, instead of every language of a catalog and
+  of the library. The language is the one of the setup request, or else the Remote's (`SetupContext::language`). A text
+  without it takes the same language without or with another region, under the code the Remote asked for, or else
+  English; a text in neither, and every text of a setup whose language is not known, keep all languages. The intro
+  page of the metadata keeps all languages (#240).
+- A handler's `CommandError::ServiceUnavailable`, and that of a media browser, is sent with the text code
+  `DEVICE_UNREACHABLE` or `DEVICE_UNAUTHORIZED` when the entity belongs to a device that the driver reported as
+  `Unreachable` or `Unauthorized`. Before, the text code was always `SERVICE_UNAVAILABLE`. The status code is 503 as
+  before, and the message is the one of the handler. A driver without a hub sees this too (#230).
+- A command, a browse or a search request for an entity the driver does not have is answered with status 503 and the
+  reason, such as `ENTITIES_LOADING`, while the driver has a hub that was never loaded, in place of 404: the entity
+  may be one of that hub. Without such a hub it is 404 `NOT_FOUND` as before (#230).
+- A `Supervisor` reports `DeviceConnection::Unauthorized` after `ConnectError::Unauthorized`, in place of
+  `Unreachable`. The entities are unavailable as before (#230).
+- `EntityHandle::redefine` with the definition the entity has already sends no `entity_available`. A definition is
+  the same when all its fields are equal, the features in the same order (#230).
+- A `Supervisor` waits until a connect function it ended has stopped, before it reports the connection and before it
+  calls the function again. A function that blocks its thread without awaiting now delays the next attempt instead of
+  running beside it (#230).
+- The connections of Remotes have `TCP_NODELAY` set. When one step sent several messages to a Remote, such as the
+  changes of many entities, all but the first could wait about 40 ms for the acknowledgement of the first (#224).
+- A media item can have an id with up to 2048 characters instead of 255. Remote firmware 2.15.0 and older would refuse
+  the whole answer because of a single longer id, so such a Remote still gets only the items with an id of up to 255
+  characters; the others are left out with a warning, as before.
 - `ucr-integration-testing`: `RemoteSimulator` is now `TestRemote`, `RemoteSimulatorBuilder` is `TestRemoteBuilder` and
   `SimulatorError` is `TestRemoteError`. It is a scripted test client in the Remote's place, not the Core Simulator,
   and does not reproduce the Remote's timing. The old names stay as deprecated aliases for a release (#182).
@@ -372,6 +452,9 @@ _Changes in the next release_
 - The examples listen on ports of their own, 9091 to 9100, so that several can be configured on one Remote, and
   their intro page says what they do.
 - `UC_SETUP_TIMEOUT` overrides the setup timeout set with `IntegrationBuilder::setup_timeout`. Before, the value of the code won, and the variable could not change it.
+- A `UC_SETUP_TIMEOUT` that is not a whole number of seconds, such as `5m`, no longer stops the driver at its start: it
+  is logged as an error with the variable and the value, and the limit of `setup_timeout` applies, or none. An invalid
+  address or port still fails `bind` (#241).
 - Message tracing also hides secrets and shortens long strings next to the `cookies` of a web view: before, only
   the value of each cookie was hidden.
 - A driver whose `run` future is dropped still withdraws its mDNS advertisement, and the mDNS daemon thread stops.
@@ -382,7 +465,7 @@ _Changes in the next release_
   reason; it comes from the type of the value, not from a file. A store succeeds once the new content has replaced the file, even if the
   directory cannot be synced afterwards. A leftover temporary file of an interrupted store is replaced, so the stored
   file always has mode `0600` on Unix.
-- Uses `uc_api` 0.27.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
+- Uses `uc_api` 0.27.1. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
   `NumberField::steps` takes any number, so that a setup field can step by `0.5`.
 - Implements Integration API 0.21.1 (`INTEGRATION_API_VERSION`).
 - `ClimateCommand::HvacMode` is a struct variant with the optional target `temperature` a Remote may send with
@@ -458,7 +541,24 @@ _Changes in the next release_
 
 ### Fixed
 
+- A voice command that a driver read together with `exit_standby`, as when the voice button wakes a Remote after the
+  driver was suspended with it, could start its handler while the released connection of its supervised device was
+  still being closed. The handler now starts once the connect function of that connection has ended; the answer to
+  `voice_start` is still sent at once, and the audio waits for the handler (#248).
+- A command that a driver read together with `exit_standby`, as the button press that wakes a Remote after the driver
+  was suspended with it, reached its handler before the connection of its supervised device and got 503. A device with
+  a supervisor that is wanted and `Disconnected` is about to connect: a command for it now waits for the connection,
+  within the connect wait (#234).
+- A driver that was suspended with the Remote before it read `enter_standby` kept its old connection to the device,
+  which was likely dead: the supervisor saw the device wanted before and after. It now releases the connection at each
+  standby of the last Remote that uses the device, also when the Remote woke up before the supervisor looked. A
+  command that arrives after such a release, as the button press that wakes the Remote, waits for the next connection
+  instead of reaching the released one. A wake during the release grace leaves the connect function at most 250 ms of
+  it, instead of the whole five seconds (#229).
 - A `Supervisor` with a delay too long for its timer, such as `backoff(Duration::MAX, Duration::MAX)`, no longer
   panics: it waits for a wake or a retry (#213).
+- A `Supervisor` tried refused credentials a second time when a Remote woke the device while the refused attempt ran,
+  as with the `connect` a Remote sends right after `exit_standby`. Such a wake is now answered by the attempt; only a
+  wake after the rejection or a `retry` makes the next one (#235).
 
 ---

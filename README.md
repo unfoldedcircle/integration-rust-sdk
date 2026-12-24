@@ -118,7 +118,7 @@ explains them.
 
 ## Documentation
 
-- **[Cookbook](https://unfoldedcircle.github.io/integration-rust-sdk/):** entities, devices, media players, voice
+- **[Cookbook](https://unfoldedcircle.github.io/integration-rust-sdk/):** entities, devices, hubs, media players, voice
   assistants, the setup flow, testing, logging, and packaging a driver for the Remote.
 - **[Porting from Python or Node.js](https://unfoldedcircle.github.io/integration-rust-sdk/porting.html):** what
   a driver did there, and what to do instead.

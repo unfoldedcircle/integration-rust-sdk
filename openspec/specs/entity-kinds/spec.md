@@ -217,7 +217,7 @@ for a button with a fixed function.
 - **THEN** adding fails with an error that names the option `zoom`
 
 #### Scenario: A button with a fixed function
-- **WHEN** a driver sets an action for the HOME button
+- **WHEN** a driver sets an action for the POWER button
 - **THEN** adding fails with an error that names the button
 
 ### Requirement: Definitions follow the documented option rules
@@ -280,15 +280,6 @@ A driver SHALL be able to set the `custom_label` option of a sensor as a plain t
 - **WHEN** a driver defines a sensor with the custom label "Outside"
 - **THEN** the definition has the option `custom_label: "Outside"`
 
-### Requirement: Long simple command names are taken with a warning
-A simple command name of 21 to 60 characters, longer than the Integration API states, SHALL be
-taken, and adding the entity SHALL log one warning that counts such names and names the first.
-Drivers use such names and the Remote keeps them, so users have them in activities and pages.
-
-#### Scenario: A receiver with long command names
-- **WHEN** a driver adds a remote entity with the simple command `EFFECT_SPEAKER_SELECTION_SURROUND_BACK_FRONT_HEIGHT`
-- **THEN** the entity is added and a warning is logged
-
 ### Requirement: IR emitter ports follow the API
 Adding or redefining an IR emitter SHALL fail with an error when a port has an id that is empty
 or longer than 32 characters, or a name that is empty or longer than 50 characters.
@@ -307,18 +298,23 @@ or 48000, or when a profile has a name that is empty or longer than 50 character
 - **THEN** adding fails with an error that names the channels
 
 ### Requirement: A remote entity can have press-and-hold
-A remote entity with press-and-hold SHALL have the feature `stop_send`. A held button SHALL reach
-its handler as one `Hold` at the first `send_cmd` with `press: true`, with the following requests
-answered without reaching it, and one `Release` with the reason `Released` at `stop_send`. A
-`stop_send` while nothing is held SHALL reach it as a `Stop`.
+A remote entity with press-and-hold SHALL have the feature `press_and_hold`. A held button SHALL
+reach its handler as one `Hold` at the first `send_cmd` with `press: true`, with the following
+requests answered without reaching it, and one `Release` with the reason `Released` at
+`stop_send` with the held command, or without a command. A `stop_send` while nothing is held
+SHALL reach it as a `Stop`.
 
 #### Scenario: A held volume key
-- **WHEN** a Remote sends `send_cmd` `VOLUME_UP` four times with `press: true`, then `stop_send`
+- **WHEN** a Remote sends `send_cmd` `VOLUME_UP` four times with `press: true`, then `stop_send` with the command `VOLUME_UP`
 - **THEN** the handler gets one `Hold` and one `Release` of `VOLUME_UP`, and every request is answered `OK`
+
+#### Scenario: A stop without a command
+- **WHEN** a Remote holds `VOLUME_UP` and sends `stop_send` without a command
+- **THEN** the handler gets the `Release` of `VOLUME_UP`
 
 #### Scenario: A stop with nothing held
 - **WHEN** a Remote sends `stop_send` and no button is held
-- **THEN** the handler gets a `Stop` without a command
+- **THEN** the handler gets a `Stop` with the command of the request
 
 ### Requirement: A hold ends by its stop conditions
 A hold SHALL end with a `Release` and its reason when no request of the button came for 300 ms,
@@ -345,3 +341,48 @@ ended while it waited SHALL NOT reach the handler, and no `Release` SHALL follow
 #### Scenario: Released while waiting
 - **WHEN** the hold ends while its `Hold` waits behind other commands of the device
 - **THEN** the `Hold` is answered `OK` and reaches neither handler nor device, and no `Release` follows
+
+### Requirement: A media player can have press-and-hold
+A media player with press-and-hold SHALL have the feature `press_and_hold`. A held button SHALL
+reach its handler as one `Hold` of the typed command at its first request with `press: true`,
+with the following requests of the same command answered without reaching it, and one `Release`
+with the reason `Released` at `stop_send` with the held command. The stop conditions and the
+order of the remote entity's holds SHALL apply.
+
+#### Scenario: A held cursor key
+- **WHEN** a Remote sends `cursor_down` three times with `press: true`, then `stop_send` with the command `cursor_down`
+- **THEN** the handler gets one `Hold` and one `Release` of `CursorDown`, and every request is answered `OK`
+
+#### Scenario: A held simple command
+- **WHEN** a Remote sends the simple command `ZOOM` with `press: true`
+- **THEN** the handler gets a `Hold` of `Simple("ZOOM")`
+
+#### Scenario: A lost release
+- **WHEN** a Remote sends `volume_up` with `press: true` and nothing for 300 ms
+- **THEN** the handler gets a `Release` with the reason `KeepAliveTimeout`
+
+### Requirement: Only commands without parameters are held on a media player
+A media-player command with `press: true` as its only parameter SHALL start a hold when it is a
+simple command or a command without parameters other than `on`, `off` and `toggle`. Any other
+command, also with `press: true`, SHALL reach the handler as a normal command. A `stop_send` that
+matches no hold SHALL be answered `OK` without reaching the handler.
+
+#### Scenario: A command that cannot be held
+- **WHEN** a Remote sends `on` or `volume` with `press: true`
+- **THEN** the handler gets the command as without `press`
+
+#### Scenario: A stop with nothing held
+- **WHEN** a Remote sends `stop_send` for a media player and no button is held
+- **THEN** it is answered `OK` and the handler gets nothing
+
+### Requirement: The HOME button of a web view can have an action
+A web view SHALL accept any action for the HOME button except `pass`, which SHALL be refused with
+the button named.
+
+#### Scenario: HOME for the page
+- **WHEN** a driver sets the key `BrowserHome` for the HOME button
+- **THEN** the web view is added with that action
+
+#### Scenario: HOME passed on
+- **WHEN** a driver sets `pass` for the HOME button
+- **THEN** adding fails with an error that names the button

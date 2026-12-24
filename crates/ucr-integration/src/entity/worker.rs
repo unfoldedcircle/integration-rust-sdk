@@ -61,16 +61,26 @@ pub(crate) struct ConnectWait {
     pub(crate) connection: watch::Receiver<DeviceConnection>,
     /// When the command stops waiting.
     pub(crate) until: Instant,
+    /// Whether the device reported `Connected` last when the command arrived: its connection
+    /// was released.
+    pub(crate) released: bool,
 }
 
 impl ConnectWait {
     /// Waits for a report that is not `Connecting`, at most until the limit or `due`. Returns
     /// when the device is removed as well.
+    ///
+    /// A command waits for a device that reported `Connected` last only when that connection
+    /// was released: then `Disconnected`, the end of the old connection, does not end the wait
+    /// either, the next connection does.
     async fn done(mut self, due: Instant) {
+        let released = self.released;
         let reported = async {
             while self.connection.changed().await.is_ok() {
-                if *self.connection.borrow_and_update() != DeviceConnection::Connecting {
-                    break;
+                match *self.connection.borrow_and_update() {
+                    DeviceConnection::Connecting => {}
+                    DeviceConnection::Disconnected if released => {}
+                    _ => break,
                 }
             }
         };
@@ -147,7 +157,7 @@ type CallFuture = Pin<Box<dyn Future<Output = Result<(), CommandError>> + Send>>
 type ErasedHandler = Box<dyn Fn(Call) -> CallFuture + Send + Sync>;
 
 /// The handler of an entity for a lane.
-struct Registration {
+pub(crate) struct Registration {
     key: u64,
     handler: ErasedHandler,
     /// Cancelled when the entity is removed or was not added after all.
@@ -167,7 +177,8 @@ pub(crate) struct Registered {
 #[derive(Clone)]
 pub(crate) struct Lane {
     jobs: mpsc::Sender<Job>,
-    control: mpsc::Sender<Registration>,
+    /// The registrations of one entity, or of a whole list in one message.
+    control: mpsc::Sender<Vec<Registration>>,
 }
 
 impl Lane {
@@ -192,6 +203,17 @@ impl Lane {
         entity: EntityHandle<K>,
         handler: impl CommandHandler<K>,
     ) -> Result<Registered, Error> {
+        let (registration, registered) = Self::prepare(entity, handler);
+        self.register_all(vec![registration]).await?;
+        Ok(registered)
+    }
+
+    /// A registration to send with [`register_all`](Self::register_all), and what the engine
+    /// needs of it. No lane knows the handler yet.
+    pub(crate) fn prepare<K: EntityKind>(
+        entity: EntityHandle<K>,
+        handler: impl CommandHandler<K>,
+    ) -> (Registration, Registered) {
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         let removed = CancellationToken::new();
         let registration = Registration {
@@ -199,9 +221,16 @@ impl Lane {
             handler: erase(entity, handler),
             removed: removed.clone(),
         };
-        let sent = self.control.send(registration).await;
-        sent.map(|()| Registered { key, removed })
-            .map_err(|_| Error::Stopped)
+        (registration, Registered { key, removed })
+    }
+
+    /// Registers the handlers of several entities in one message: the handlers of a list.
+    pub(crate) async fn register_all(&self, registrations: Vec<Registration>) -> Result<(), Error> {
+        if registrations.is_empty() {
+            return Ok(());
+        }
+        let sent = self.control.send(registrations).await;
+        sent.map_err(|_| Error::Stopped)
     }
 }
 
@@ -228,6 +257,12 @@ struct Handlers {
 }
 
 impl Handlers {
+    fn accept_all(&mut self, registrations: Vec<Registration>) {
+        for registration in registrations {
+            self.accept(registration);
+        }
+    }
+
     fn accept(&mut self, registration: Registration) {
         let Registration {
             key,
@@ -249,7 +284,7 @@ impl Handlers {
 /// runs.
 struct Control {
     handlers: Handlers,
-    control: mpsc::Receiver<Registration>,
+    control: mpsc::Receiver<Vec<Registration>>,
     open: bool,
 }
 
@@ -265,8 +300,8 @@ impl Control {
                 Some(key) = self.handlers.removals.next() => {
                     self.handlers.entries.remove(&key);
                 }
-                registration = self.control.recv(), if self.open => match registration {
-                    Some(registration) => self.handlers.accept(registration),
+                registrations = self.control.recv(), if self.open => match registrations {
+                    Some(registrations) => self.handlers.accept_all(registrations),
                     None => self.open = false,
                 },
             }
@@ -317,7 +352,7 @@ impl Active {
 async fn run(
     engine: mpsc::Sender<Command>,
     mut jobs: mpsc::Receiver<Job>,
-    control: mpsc::Receiver<Registration>,
+    control: mpsc::Receiver<Vec<Registration>>,
     deadline: Duration,
 ) {
     let mut control = Control {
@@ -342,9 +377,9 @@ async fn run(
                 control.handlers.entries.remove(&key);
                 continue;
             }
-            registration = control.control.recv(), if control.open => {
-                match registration {
-                    Some(registration) => control.handlers.accept(registration),
+            registrations = control.control.recv(), if control.open => {
+                match registrations {
+                    Some(registrations) => control.handlers.accept_all(registrations),
                     None => control.open = false,
                 }
                 continue;
@@ -444,6 +479,7 @@ async fn run(
         let finished = Input::CommandFinished {
             conn,
             req_id,
+            entity_id,
             result,
         };
         if engine.send(Command::Input(finished)).await.is_err() {
@@ -588,6 +624,7 @@ mod tests {
                     conn: 7,
                     req_id,
                     result,
+                    ..
                 })) => (req_id, result),
                 _ => panic!("the lane reports a finished command"),
             }
@@ -620,6 +657,7 @@ mod tests {
             job.connecting = Some(ConnectWait {
                 connection: connection.subscribe(),
                 until: Instant::now() + Duration::from_millis(limit),
+                released: false,
             });
             job
         };

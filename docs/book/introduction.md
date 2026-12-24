@@ -17,6 +17,8 @@ types are documented in the crate (`cargo doc --open -p ucr-integration`).
 - [Entities](entities.md): define entities, report their attributes, and handle their commands.
 - [Devices and their connections](devices.md): group entities by device, connect while a Remote uses it, the
   supervisor, and the list of configured devices.
+- [Hubs](hubs.md): devices whose entities are known only after connecting, given as a list, and what a Remote sees
+  until they are loaded.
 - [Media players](media-players.md): the attributes and commands of a media player, the play position, and browsing
   and searching media.
 - [Voice assistants](voice.md): the voice assistant entity and a voice session, from the audio to the response.
