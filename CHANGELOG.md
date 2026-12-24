@@ -560,5 +560,15 @@ _Changes in the next release_
 - A `Supervisor` tried refused credentials a second time when a Remote woke the device while the refused attempt ran,
   as with the `connect` a Remote sends right after `exit_standby`. Such a wake is now answered by the attempt; only a
   wake after the rejection or a `retry` makes the next one (#235).
+- A supervised hub that could not be reached was waited for at each attempt to reach it again: after every wake, the
+  answers to `get_available_entities` and `get_entity_states` waited up to `refresh_wait` for a hub that was off, and
+  a hub that was never loaded was reported as `ENTITIES_LOADING` instead of `DEVICE_UNREACHABLE`. The failure the
+  driver reported last now counts until the hub is connected or disconnected.
+- A hub with a supervisor whose list came before `Link::connected` stayed loaded when it stopped being wanted, so an
+  answer after the wake was sent at once from the list of an attempt that was being ended. Any release now unloads it.
+- `RemoteInfo::awake` is false for a Remote that sent `disconnect`, as for one in standby, so that the entities a
+  driver computes from it are the ones the library counts as used. The list of Remotes changes at `disconnect` and
+  `connect`.
 
 ---
+

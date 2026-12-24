@@ -198,8 +198,9 @@ library answers both from what it keeps. For a hub it knows whether that is curr
 A hub is *loaded* from `replace_all` until the connection it was read over ends:
 
 - the driver reports a connection other than `Connected`: the hub is not loaded anymore;
-- a hub with a supervisor stops being wanted while it is connected: the hub is not loaded anymore, also when a Remote
-  wants it again before the supervisor looked. The supervisor closes that connection and makes a new one.
+- a hub with a supervisor stops being wanted: the hub is not loaded anymore, also when a Remote wants it again before
+  the supervisor looked, and also when the list came before `Link::connected`. The supervisor closes that connection,
+  or ends the attempt, and makes a new one.
 
 While a Remote uses a hub that is not loaded, the answers to the two requests wait for the load. Only the answers
 wait: commands and every other message are handled meanwhile.
@@ -208,7 +209,7 @@ wait: commands and every other message are handled meanwhile.
 | --- | --- |
 | is loaded | at once |
 | connects, or is connected and not loaded yet | when the hub is loaded, at most after the refresh wait |
-| is `Unreachable` or `Unauthorized` | at once: its entities are unavailable, and nobody knows when it comes back |
+| is `Unreachable` or `Unauthorized`, also while the driver tries again | at once: its entities are unavailable, and nobody knows when it comes back |
 | is not wanted, as after `disconnect` | at once |
 
 `IntegrationBuilder::refresh_wait` sets the limit: 5 seconds by default, half of the 10 seconds a Remote waits for the
@@ -261,7 +262,7 @@ The library names the reason it knows:
 
 - **No entities, and a hub that was never loaded** (`get_available_entities`, `get_entity_states`):
   `ENTITIES_LOADING` while such a hub connects or is read; else `DEVICE_UNAUTHORIZED` or `DEVICE_UNREACHABLE` if the
-  driver reported the hub so; else `SERVICE_UNAVAILABLE`.
+  driver reported the hub so, also while it tries again; else `SERVICE_UNAVAILABLE`.
 - **A command or a browse request for an entity the driver does not have, while a hub was never loaded:** the same
   code with 503, in place of 404. Right after the start of the driver, the entity of a pressed button is not "not
   found", it is not loaded yet.
@@ -331,7 +332,7 @@ loop {
 | `id` | identifies the Remote for as long as its connection lasts; the `conn` of the log |
 | `hostname` | the host name of the Remote, if it reported one |
 | `language` | its language, such as `de_CH`, if it reported one |
-| `awake` | whether it is not in standby |
+| `awake` | whether it uses its entities: it is not in standby and has not asked the driver to `disconnect` |
 | `subscribed` | what it subscribed to: `Subscribed::Only(ids)`, or `Subscribed::AllBut(ids)`; `contains(id)` tells for one id |
 
 The subscribed ids are those the Remote asked for, also of entities the driver does not have.
