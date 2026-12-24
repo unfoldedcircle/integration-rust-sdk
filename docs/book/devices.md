@@ -196,7 +196,7 @@ a command for it waits as well: the supervisor may not have had a turn yet, as w
 timeout; zero turns it off. `DeviceHandle::set_connect_wait` sets it for one device, for one that takes longer to
 connect after a wake or one that shouldn't wait at all; `None` returns to the builder's value. A change applies to the
 commands that arrive after it. A wait over 1.5 seconds still carries out the command once the device connects, while
-the Remote may already show a timeout. The wait counts toward `command_timeout`. A device that is `Unreachable`, one that is
+the Remote may already show a timeout. The wait counts toward `command_timeout`. A device that is `Unreachable`, unless the command woke it, one that is
 `Disconnected` without a wake or a supervisor, and a device whose driver never reports a connection, don't hold commands. A driver that reports
 `Connecting` must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
 time.
@@ -329,8 +329,8 @@ supervisor.set_policy(RetryPolicy::default().with_backoff(config.initial, config
 supervisor.retry();
 ```
 
-The supervisor ends when the device is removed or the driver stops. A connect function that panics counts as a failed
-attempt. This needs unwinding: with `panic = "abort"` in the driver's profile, the driver ends instead.
+The supervisor ends when the device is removed or the driver stops, also while a Remote uses the device. A connect
+function that panics counts as a failed attempt, also when it panics in its call, before it returns its future. This needs unwinding: with `panic = "abort"` in the driver's profile, the driver ends instead.
 
 ### Retrying without a supervisor
 

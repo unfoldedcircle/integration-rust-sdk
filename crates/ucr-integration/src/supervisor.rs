@@ -99,9 +99,11 @@
 //! A driver that runs its own connection state machine reads these numbers and the formula
 //! in [`RetryPolicy`], and sets its own policy there.
 
+use std::any::Any;
 use std::collections::hash_map::RandomState;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -381,10 +383,12 @@ impl Supervisor {
     /// `connect` is called for each attempt. It connects to the device, calls
     /// [`Link::connected`], and returns when the connection is over: with `Ok` if it closed
     /// the connection or the device did, with an error if the device cannot be reached or
-    /// refused the credentials. A function that panics counts as a failed attempt. This needs
-    /// unwinding: built with `panic = "abort"`, the driver ends instead.
+    /// refused the credentials. A function that panics counts as a failed attempt, also when
+    /// it panics before it returns its future. This needs unwinding: built with
+    /// `panic = "abort"`, the driver ends instead.
     ///
-    /// The supervisor ends when the device is removed or the driver stops. Dropping the
+    /// The supervisor ends when the device is removed, also while a Remote uses it, or the
+    /// driver stops. Dropping the
     /// returned handle does not end it.
     ///
     /// # Panics
@@ -447,7 +451,13 @@ impl Supervisor {
             // it runs makes the next attempt at once.
             retries.borrow_and_update();
             let started = Instant::now();
-            let mut attempt = Attempt::new(tokio::spawn(connect(link)));
+            // A panic of the function before its future, as of the future, fails the attempt.
+            let call = std::panic::catch_unwind(AssertUnwindSafe(|| connect(link)));
+            let task = match call {
+                Ok(future) => tokio::spawn(future),
+                Err(panic) => tokio::spawn(panicked(panic)),
+            };
+            let mut attempt = Attempt::new(task);
             let result = tokio::select! {
                 result = attempt.returned() => Some(result),
                 // No Remote uses the device anymore, also when one wants it again by now, or
@@ -571,6 +581,12 @@ impl Supervisor {
             }
         }
     }
+}
+
+/// The attempt of a connect function that panicked before it returned its future: the task
+/// panics with the same payload, as the future would have.
+async fn panicked(panic: Box<dyn Any + Send>) -> Result<(), ConnectError> {
+    std::panic::resume_unwind(panic)
 }
 
 /// A connect function that runs. Ended when dropped.

@@ -434,6 +434,11 @@ impl Wanted {
     ///
     /// [`Error::Stopped`] if the device was removed or the driver is not running anymore.
     pub async fn wait_for(&mut self, wanted: bool) -> Result<(), Error> {
+        // A removed device keeps the value it had last: without this check, waiting for it
+        // would return at once, again and again.
+        if self.device.has_changed().is_err() {
+            return Err(Error::Stopped);
+        }
         let reached = self.device.wait_for(|device| device.wanted == wanted).await;
         self.seen.wanted = reached.map_err(|_| Error::Stopped)?.wanted;
         Ok(())
