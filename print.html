@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f459767c.js";
+            window.path_to_searchindex_js = "searchindex-272f0209.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -3482,6 +3482,14 @@ the text of the library. Word a text for every language the driver ships, or the
 original wording in another language.</li>
 <li><code>SetupUi::text</code> and <code>SetupUi::format</code> read the driver’s own keys from the catalog of <code>with_texts</code>.</li>
 </ul>
+<p><strong>What the Remote gets.</strong> A flow gives its texts in all its languages; the library sends each title, label, unit,
+dropdown item, message and setup error in the language of the user and in English only, as the Integration API asks.
+The language is the one of the setup request, or else the one the Remote is configured with (<code>language()</code> of the
+context). A text without that language takes the same language without a region or in another region (<code>de</code>, then
+<code>de_DE</code>, then any <code>de_…</code> for <code>de_AT</code>), under the code the Remote asked for, or else English. When that is the English
+text, as for <code>en_US</code>, it is sent once, under <code>en</code>. A text in neither keeps
+all its languages, and so does every text of a setup whose language is not known. The intro page of the metadata is
+read before a setup and keeps all languages.</p>
 <h2 id="testing-a-flow"><a class="header" href="#testing-a-flow">Testing a flow</a></h2>
 <ul>
 <li><strong>Declared pages</strong> are plain functions: call <code>settings_form</code> and <code>apply_settings</code> with values collected into
