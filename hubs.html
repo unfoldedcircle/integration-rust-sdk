@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-6d7d054b.js";
+            window.path_to_searchindex_js = "searchindex-548b671c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -373,8 +373,9 @@ library answers both from what it keeps. For a hub it knows whether that is curr
 <p>A hub is <em>loaded</em> from <code>replace_all</code> until the connection it was read over ends:</p>
 <ul>
 <li>the driver reports a connection other than <code>Connected</code>: the hub is not loaded anymore;</li>
-<li>a hub with a supervisor stops being wanted while it is connected: the hub is not loaded anymore, also when a Remote
-wants it again before the supervisor looked. The supervisor closes that connection and makes a new one.</li>
+<li>a hub with a supervisor stops being wanted: the hub is not loaded anymore, also when a Remote wants it again before
+the supervisor looked, and also when the list came before <code>Link::connected</code>. The supervisor closes that connection,
+or ends the attempt, and makes a new one.</li>
 </ul>
 <p>While a Remote uses a hub that is not loaded, the answers to the two requests wait for the load. Only the answers
 wait: commands and every other message are handled meanwhile.</p>
@@ -386,7 +387,7 @@ wait: commands and every other message are handled meanwhile.</p>
 <tbody>
 <tr><td>is loaded</td><td>at once</td></tr>
 <tr><td>connects, or is connected and not loaded yet</td><td>when the hub is loaded, at most after the refresh wait</td></tr>
-<tr><td>is <code>Unreachable</code> or <code>Unauthorized</code></td><td>at once: its entities are unavailable, and nobody knows when it comes back</td></tr>
+<tr><td>is <code>Unreachable</code> or <code>Unauthorized</code>, also while the driver tries again</td><td>at once: its entities are unavailable, and nobody knows when it comes back</td></tr>
 <tr><td>is not wanted, as after <code>disconnect</code></td><td>at once</td></tr>
 </tbody>
 </table>
@@ -444,7 +445,7 @@ something is not available, all with status 503:</p>
 <ul>
 <li><strong>No entities, and a hub that was never loaded</strong> (<code>get_available_entities</code>, <code>get_entity_states</code>):
 <code>ENTITIES_LOADING</code> while such a hub connects or is read; else <code>DEVICE_UNAUTHORIZED</code> or <code>DEVICE_UNREACHABLE</code> if the
-driver reported the hub so; else <code>SERVICE_UNAVAILABLE</code>.</li>
+driver reported the hub so, also while it tries again; else <code>SERVICE_UNAVAILABLE</code>.</li>
 <li><strong>A command or a browse request for an entity the driver does not have, while a hub was never loaded:</strong> the same
 code with 503, in place of 404. Right after the start of the driver, the entity of a pressed button is not “not
 found”, it is not loaded yet.</li>
@@ -512,7 +513,7 @@ loop {
 <tr><td><code>id</code></td><td>identifies the Remote for as long as its connection lasts; the <code>conn</code> of the log</td></tr>
 <tr><td><code>hostname</code></td><td>the host name of the Remote, if it reported one</td></tr>
 <tr><td><code>language</code></td><td>its language, such as <code>de_CH</code>, if it reported one</td></tr>
-<tr><td><code>awake</code></td><td>whether it is not in standby</td></tr>
+<tr><td><code>awake</code></td><td>whether it uses its entities: it is not in standby and has not asked the driver to <code>disconnect</code></td></tr>
 <tr><td><code>subscribed</code></td><td>what it subscribed to: <code>Subscribed::Only(ids)</code>, or <code>Subscribed::AllBut(ids)</code>; <code>contains(id)</code> tells for one id</td></tr>
 </tbody>
 </table>
