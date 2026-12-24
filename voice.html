@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7760b87f.js";
+            window.path_to_searchindex_js = "searchindex-6d7d054b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -401,8 +401,8 @@ format that does not exist, with 400, and any other command for the entity with 
 handler called.</p>
 <p><strong>After a wake.</strong> The voice button can wake a Remote, and <code>voice_start</code> then comes right after <code>exit_standby</code>. If the
 entity belongs to a device with a supervisor whose connection was released for the standby (see
-<a href="devices.html#connection-states">Devices</a>), the handler is called once the connect function of that connection has
-ended, which the release grace of the supervisor limits; the answer to <code>voice_start</code> does not wait. The audio waits for
+<a href="devices.html#connection-states">Devices</a>), the handler is called at the next report of the device: the supervisor
+sends it once the connect function of that connection has ended, within its release grace; the answer to <code>voice_start</code> does not wait. The audio waits for
 the handler meanwhile, and the session timeout runs. How long the handler waits for the next connection is up to it.</p>
 <p>When the Remote that started a session sends <code>voice_start</code> for the same entity again, the running session is aborted
 without events, a warning is logged, and the new session starts.</p>

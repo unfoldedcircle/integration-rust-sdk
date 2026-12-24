@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7760b87f.js";
+            window.path_to_searchindex_js = "searchindex-6d7d054b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -368,7 +368,7 @@ a command for it waits as well: the supervisor may not have had a turn yet, as w
 timeout; zero turns it off. <code>DeviceHandle::set_connect_wait</code> sets it for one device, for one that takes longer to
 connect after a wake or one that shouldn’t wait at all; <code>None</code> returns to the builder’s value. A change applies to the
 commands that arrive after it. A wait over 1.5 seconds still carries out the command once the device connects, while
-the Remote may already show a timeout. The wait counts toward <code>command_timeout</code>. A device that is <code>Unreachable</code>, one that is
+the Remote may already show a timeout. The wait counts toward <code>command_timeout</code>. A device that is <code>Unreachable</code>, unless the command woke it, one that is
 <code>Disconnected</code> without a wake or a supervisor, and a device whose driver never reports a connection, don’t hold commands. A driver that reports
 <code>Connecting</code> must also report how the attempt ended, as the supervisor does: otherwise each command waits the whole
 time.</p>
@@ -499,8 +499,8 @@ at once. The count of failed attempts stays, and a connection that is up is not 
 <pre><code class="language-rust ignore">// After the setup flow saved new delays.
 supervisor.set_policy(RetryPolicy::default().with_backoff(config.initial, config.max));
 supervisor.retry();</code></pre>
-<p>The supervisor ends when the device is removed or the driver stops. A connect function that panics counts as a failed
-attempt. This needs unwinding: with <code>panic = "abort"</code> in the driver’s profile, the driver ends instead.</p>
+<p>The supervisor ends when the device is removed or the driver stops, also while a Remote uses the device. A connect
+function that panics counts as a failed attempt, also when it panics in its call, before it returns its future. This needs unwinding: with <code>panic = "abort"</code> in the driver’s profile, the driver ends instead.</p>
 <h3 id="retrying-without-a-supervisor"><a class="header" href="#retrying-without-a-supervisor">Retrying without a supervisor</a></h3>
 <p>A driver that runs its own connection state machine on <code>wanted</code>, <code>Link::woken</code> and <code>set_connection</code>, for several
 connections of one device for example, can retry as the supervisor does with <code>supervisor::RetryPolicy</code>. Its <code>default()</code>
