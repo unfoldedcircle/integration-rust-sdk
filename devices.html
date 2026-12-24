@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-9a18d21c.js";
+            window.path_to_searchindex_js = "searchindex-b341793e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -491,6 +491,13 @@ attempt fails, the next one follows at once. A connect function that waits long 
 <p><code>run</code> returns a <code>SupervisorHandle</code>. Its <code>retry()</code> makes the next attempt at once and starts the delays over: for a
 driver that has reason to believe the device is back, or that got new credentials. A retry while an attempt runs makes
 the attempt after it at once, if one is needed. Dropping the handle doesn’t end the supervisor.</p>
+<p>Its <code>set_policy(policy)</code> replaces the retry policy while the supervisor runs, for a driver whose user changed the delays
+in the setup flow. The policy applies from the next time an attempt or a connection ends: whether the connection was
+stable, and how long the next delay is. A delay that runs already is kept; call <code>retry()</code> as well for the next attempt
+at once. The count of failed attempts stays, and a connection that is up is not touched:</p>
+<pre><code class="language-rust ignore">// After the setup flow saved new delays.
+supervisor.set_policy(RetryPolicy::default().with_backoff(config.initial, config.max));
+supervisor.retry();</code></pre>
 <p>The supervisor ends when the device is removed or the driver stops. A connect function that panics counts as a failed
 attempt. This needs unwinding: with <code>panic = "abort"</code> in the driver’s profile, the driver ends instead.</p>
 <h3 id="retrying-without-a-supervisor"><a class="header" href="#retrying-without-a-supervisor">Retrying without a supervisor</a></h3>
