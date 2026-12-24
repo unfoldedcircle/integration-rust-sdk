@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f68c129f.js";
+            window.path_to_searchindex_js = "searchindex-e5fe2214.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -304,7 +304,7 @@ another host, nothing needs to be set: the defaults work.</p>
 <tr><td>Configuration directory</td><td><code>UC_CONFIG_HOME</code>, set by the Remote</td><td>the current directory</td></tr>
 <tr><td>Writable directories</td><td>only <code>config_dir()</code> and <code>data_dir()</code>; kept on an update of the driver</td><td>wherever the process may write</td></tr>
 <tr><td>Log output</td><td>to the systemd journal, with priorities</td><td>to standard output, with time and level, unless systemd sends it to the journal</td></tr>
-<tr><td>Authentication token</td><td>none: every Remote that can reach the driver may use it</td><td>optional, <code>auth_token</code></td></tr>
+<tr><td>Authentication token</td><td>none: every Remote that can reach the driver may use it</td><td>optional, <code>auth_token</code> or <code>UC_INTEGRATION_WEBSOCKET_TOKEN</code></td></tr>
 <tr><td>Stopped by</td><td>SIGTERM</td><td>Ctrl-C or SIGTERM, with <code>run_until_shutdown</code></td></tr>
 </tbody>
 </table>
@@ -322,6 +322,7 @@ variable and the value, and the limit of <code>setup_timeout</code> applies, or 
 <tbody>
 <tr><td><code>UC_INTEGRATION_INTERFACE</code></td><td>the IP address to listen on</td><td>all IPv4 interfaces (<code>0.0.0.0</code>)</td><td>code: <code>listen</code> wins</td></tr>
 <tr><td><code>UC_INTEGRATION_HTTP_PORT</code></td><td>the port to listen on</td><td>the <code>port</code> of the metadata, or else 9090</td><td>code: <code>listen</code> wins; the variable wins over the <code>port</code> of the metadata</td></tr>
+<tr><td><code>UC_INTEGRATION_WEBSOCKET_TOKEN</code></td><td>the token Remotes must authenticate with; never logged</td><td>none: no authentication</td><td>code: <code>auth_token</code> wins</td></tr>
 <tr><td><code>UC_API_MSG_TRACING</code></td><td>message tracing: <code>in</code>, <code>out</code> or <code>all</code>; any other value: none</td><td>none</td><td>code: <code>message_tracing</code> wins</td></tr>
 <tr><td><code>UC_DISABLE_MDNS_PUBLISH</code></td><td><code>true</code> or <code>1</code>: no mDNS advertisement; any other value: advertise</td><td>advertise</td><td>code: <code>mdns</code> wins</td></tr>
 <tr><td><code>UC_MDNS_LOCAL_HOSTNAME</code></td><td>the host name of the mDNS advertisement</td><td>made from the driver id</td><td>environment only</td></tr>
@@ -354,7 +355,6 @@ UI of the Remote has its own and aborts the setup.</p>
 <tr><td><code>heartbeat</code></td><td>20 s interval, 40 s timeout</td><td>the ping to a Remote, and when a silent connection is closed</td></tr>
 <tr><td><code>max_message_size</code></td><td>256 KiB</td><td>the largest message a Remote may send</td></tr>
 <tr><td><code>max_connections</code></td><td>10</td><td>how many connections may be open at once</td></tr>
-<tr><td><code>auth_token</code></td><td>none</td><td>a token Remotes must authenticate with</td></tr>
 </tbody>
 </table>
 </div>
