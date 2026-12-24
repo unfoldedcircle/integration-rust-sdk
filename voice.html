@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e5fe2214.js";
+            window.path_to_searchindex_js = "searchindex-7760b87f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -342,8 +342,7 @@ error and then the end of its run, return at the error.</li>
 <li>A panic is caught and sends <code>error</code> with <code>UNEXPECTED_ERROR</code>. This needs unwinding: built with <code>panic = "abort"</code>, the
 driver ends instead.</li>
 <li>A handler that runs longer than the session timeout is dropped, and the Remote gets <code>error</code> with <code>TIMEOUT</code>. The
-timeout counts from the call of the handler; <code>timeout()</code> returns it, so that the driver can give its assistant the
-same limit.</li>
+timeout counts from <code>voice_start</code>; <code>timeout()</code> returns it, so that the driver can give its assistant the same limit.</li>
 </ul>
 <div class="table-wrapper">
 <table>
@@ -400,6 +399,11 @@ with code 200 before it calls the handler, not after. A handler can connect to i
 Remote starts to record only after <code>ready</code>. The driver answers <code>voice_start</code> without a session id, or with a sample
 format that does not exist, with 400, and any other command for the entity with 501. In none of these cases is the
 handler called.</p>
+<p><strong>After a wake.</strong> The voice button can wake a Remote, and <code>voice_start</code> then comes right after <code>exit_standby</code>. If the
+entity belongs to a device with a supervisor whose connection was released for the standby (see
+<a href="devices.html#connection-states">Devices</a>), the handler is called once the connect function of that connection has
+ended, which the release grace of the supervisor limits; the answer to <code>voice_start</code> does not wait. The audio waits for
+the handler meanwhile, and the session timeout runs. How long the handler waits for the next connection is up to it.</p>
 <p>When the Remote that started a session sends <code>voice_start</code> for the same entity again, the running session is aborted
 without events, a warning is logged, and the new session starts.</p>
 <h2 id="testing-with-the-test-client"><a class="header" href="#testing-with-the-test-client">Testing with the test client</a></h2>

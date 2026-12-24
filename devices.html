@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e5fe2214.js";
+            window.path_to_searchindex_js = "searchindex-7760b87f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -362,7 +362,8 @@ being wanted counts as not connected from then on, until the driver reports its 
 that connection and makes a new one, and the command waits for <code>Connected</code> or <code>Unreachable</code>, not for the <code>Disconnected</code>
 of the old connection. A device with a supervisor that is <code>Disconnected</code> while a Remote uses it is about to connect, and
 a command for it waits as well: the supervisor may not have had a turn yet, as when the command arrives together with
-<code>exit_standby</code>.</p>
+<code>exit_standby</code>. A voice session of such a device waits only for the end of the released connection, see
+<a href="voice.html#limits">Voice assistants</a>.</p>
 <p><code>IntegrationBuilder::connect_wait</code> sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
 timeout; zero turns it off. <code>DeviceHandle::set_connect_wait</code> sets it for one device, for one that takes longer to
 connect after a wake or one that shouldn’t wait at all; <code>None</code> returns to the builder’s value. A change applies to the

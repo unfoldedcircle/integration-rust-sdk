@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e5fe2214.js";
+            window.path_to_searchindex_js = "searchindex-7760b87f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -953,7 +953,8 @@ being wanted counts as not connected from then on, until the driver reports its 
 that connection and makes a new one, and the command waits for <code>Connected</code> or <code>Unreachable</code>, not for the <code>Disconnected</code>
 of the old connection. A device with a supervisor that is <code>Disconnected</code> while a Remote uses it is about to connect, and
 a command for it waits as well: the supervisor may not have had a turn yet, as when the command arrives together with
-<code>exit_standby</code>.</p>
+<code>exit_standby</code>. A voice session of such a device waits only for the end of the released connection, see
+<a href="#limits">Voice assistants</a>.</p>
 <p><code>IntegrationBuilder::connect_wait</code> sets the wait: 1.5 seconds by default, since a longer one makes the Remote show a
 timeout; zero turns it off. <code>DeviceHandle::set_connect_wait</code> sets it for one device, for one that takes longer to
 connect after a wake or one that shouldn’t wait at all; <code>None</code> returns to the builder’s value. A change applies to the
@@ -2414,8 +2415,7 @@ error and then the end of its run, return at the error.</li>
 <li>A panic is caught and sends <code>error</code> with <code>UNEXPECTED_ERROR</code>. This needs unwinding: built with <code>panic = "abort"</code>, the
 driver ends instead.</li>
 <li>A handler that runs longer than the session timeout is dropped, and the Remote gets <code>error</code> with <code>TIMEOUT</code>. The
-timeout counts from the call of the handler; <code>timeout()</code> returns it, so that the driver can give its assistant the
-same limit.</li>
+timeout counts from <code>voice_start</code>; <code>timeout()</code> returns it, so that the driver can give its assistant the same limit.</li>
 </ul>
 <div class="table-wrapper">
 <table>
@@ -2472,6 +2472,11 @@ with code 200 before it calls the handler, not after. A handler can connect to i
 Remote starts to record only after <code>ready</code>. The driver answers <code>voice_start</code> without a session id, or with a sample
 format that does not exist, with 400, and any other command for the entity with 501. In none of these cases is the
 handler called.</p>
+<p><strong>After a wake.</strong> The voice button can wake a Remote, and <code>voice_start</code> then comes right after <code>exit_standby</code>. If the
+entity belongs to a device with a supervisor whose connection was released for the standby (see
+<a href="#connection-states">Devices</a>), the handler is called once the connect function of that connection has
+ended, which the release grace of the supervisor limits; the answer to <code>voice_start</code> does not wait. The audio waits for
+the handler meanwhile, and the session timeout runs. How long the handler waits for the next connection is up to it.</p>
 <p>When the Remote that started a session sends <code>voice_start</code> for the same entity again, the running session is aborted
 without events, a warning is logged, and the new session starts.</p>
 <h2 id="testing-with-the-test-client"><a class="header" href="#testing-with-the-test-client">Testing with the test client</a></h2>
