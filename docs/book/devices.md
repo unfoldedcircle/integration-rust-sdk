@@ -311,6 +311,17 @@ attempt fails, the next one follows at once. A connect function that waits long 
 driver that has reason to believe the device is back, or that got new credentials. A retry while an attempt runs makes
 the attempt after it at once, if one is needed. Dropping the handle doesn't end the supervisor.
 
+Its `set_policy(policy)` replaces the retry policy while the supervisor runs, for a driver whose user changed the delays
+in the setup flow. The policy applies from the next time an attempt or a connection ends: whether the connection was
+stable, and how long the next delay is. A delay that runs already is kept; call `retry()` as well for the next attempt
+at once. The count of failed attempts stays, and a connection that is up is not touched:
+
+```rust,ignore
+// After the setup flow saved new delays.
+supervisor.set_policy(RetryPolicy::default().with_backoff(config.initial, config.max));
+supervisor.retry();
+```
+
 The supervisor ends when the device is removed or the driver stops. A connect function that panics counts as a failed
 attempt. This needs unwinding: with `panic = "abort"` in the driver's profile, the driver ends instead.
 

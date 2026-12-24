@@ -79,7 +79,8 @@
 //! while. Each further attempt waits: half a second, then twice as long as before (the growth
 //! factor), up to 30 seconds, each delay shortened at random by up to a fifth (the jitter).
 //! [`Supervisor::backoff`] sets the two delays, [`Supervisor::policy`] the whole
-//! [`RetryPolicy`]. The delay counts from the start of the attempt that failed, so a connect
+//! [`RetryPolicy`], and [`SupervisorHandle::set_policy`] replaces it while the supervisor runs,
+//! from the next delay on. The delay counts from the start of the attempt that failed, so a connect
 //! that took long is not followed by the full delay as well; from the end of a connection that
 //! was up. Between the end of an attempt and the start of the next one there are always at
 //! least 50 milliseconds.
@@ -394,15 +395,21 @@ impl Supervisor {
     {
         // Counts the retries, so that one that comes while an attempt runs is not lost.
         let retry = Arc::new(watch::Sender::new(0_u64));
+        let policy = Arc::new(watch::Sender::new(self.policy));
         let handle = SupervisorHandle {
             retry: retry.clone(),
+            policy: policy.clone(),
         };
-        tokio::spawn(self.supervise(connect, retry));
+        tokio::spawn(self.supervise(connect, retry, policy));
         handle
     }
 
-    async fn supervise<F, Fut>(self, mut connect: F, retry: Arc<watch::Sender<u64>>)
-    where
+    async fn supervise<F, Fut>(
+        self,
+        mut connect: F,
+        retry: Arc<watch::Sender<u64>>,
+        policy: Arc<watch::Sender<RetryPolicy>>,
+    ) where
         F: FnMut(Link) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), ConnectError>> + Send + 'static,
     {
@@ -490,18 +497,18 @@ impl Supervisor {
             // that took long has waited already. After a connection, from its end.
             let ended = Instant::now();
             let since = if up.get().is_some() { ended } else { started };
-            let stable = up
-                .get()
-                .is_some_and(|up| self.policy.is_stable(up.elapsed()));
+            // The policy as the driver set it last: a change applies from here on.
+            let policy = *policy.borrow();
+            let stable = up.get().is_some_and(|up| policy.is_stable(up.elapsed()));
             failed = if stable { 0 } else { failed + 1 };
             let delay = match (unauthorized, failed) {
                 (true, _) => None,
                 (false, 0) => {
                     // Never in a tight loop, also not after a stable connection.
-                    tokio::time::sleep_until(ended + self.policy.min_gap).await;
+                    tokio::time::sleep_until(ended + policy.min_gap).await;
                     continue;
                 }
-                (false, failed) => Some(self.policy.random_delay(failed)),
+                (false, failed) => Some(policy.random_delay(failed)),
             };
             settled = if unauthorized {
                 DeviceConnection::Unauthorized
@@ -528,7 +535,7 @@ impl Supervisor {
                 },
             }
             // Never in a tight loop, also not after a wake or a retry.
-            tokio::time::sleep_until(ended + self.policy.min_gap).await;
+            tokio::time::sleep_until(ended + policy.min_gap).await;
         }
         debug!(device = id, "the supervisor of the device ended");
     }
@@ -610,6 +617,7 @@ fn jitter() -> f64 {
 #[derive(Debug, Clone)]
 pub struct SupervisorHandle {
     retry: Arc<watch::Sender<u64>>,
+    policy: Arc<watch::Sender<RetryPolicy>>,
 }
 
 impl SupervisorHandle {
@@ -623,6 +631,18 @@ impl SupervisorHandle {
     pub fn retry(&self) {
         self.retry
             .send_modify(|retries| *retries = retries.wrapping_add(1));
+    }
+
+    /// Replaces the retry policy, for a driver whose user changed the delays in the setup
+    /// flow: no restart and no new supervisor are needed.
+    ///
+    /// The policy applies from the next time the supervisor decides after an attempt or a
+    /// connection ended: whether the connection was stable, and how long the next delay is. A
+    /// delay that runs already is kept; call [`retry`](Self::retry) as well for the next
+    /// attempt at once. The count of failed attempts stays, and a connection that is up is not
+    /// touched.
+    pub fn set_policy(&self, policy: RetryPolicy) {
+        self.policy.send_replace(policy);
     }
 }
 
