@@ -31,7 +31,9 @@ use crate::protocol::{Incoming, ParseError, outgoing};
 use crate::remotes::{RemoteId, RemoteInfo, Subscribed};
 use crate::setup::{
     InputValues, Page, SETUP_PAGE_DELAY, SetupError, SetupErrorKind, SetupRequest, UserData,
+    localize,
 };
+use crate::text::for_language;
 use crate::voice::{AudioConfig, VoiceError, VoiceErrorKind, VoiceReport};
 use crate::{DeviceState, DriverMetadata, Error, ErrorCode, Text};
 
@@ -698,6 +700,9 @@ struct Setup {
     shown: u64,
     /// The request, until the flow of the setup before has ended and this one's flow starts.
     pending: Option<SetupRequest>,
+    /// The language of the user: the texts of the pages and the error are sent in it and in
+    /// English. All languages if it is not known.
+    language: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1406,6 +1411,11 @@ impl Core {
             // The Remote starts over.
             self.abort_setup_of(conn, effects);
 
+            let language = self
+                .sessions
+                .get(&conn)
+                .and_then(|s| s.remote.language.clone());
+            let language = request.language.or(language);
             self.last_setup_id += 1;
             let setup = self.last_setup_id;
             self.setup = Some(Setup {
@@ -1414,15 +1424,12 @@ impl Core {
                 waiting: None,
                 shown: 0,
                 pending: None,
+                language: language.clone(),
             });
-            let language = self
-                .sessions
-                .get(&conn)
-                .and_then(|s| s.remote.language.clone());
             let request = SetupRequest {
                 reconfigure: request.reconfigure.unwrap_or(false),
                 values: InputValues::new(request.setup_data),
-                language: request.language.or(language),
+                language,
                 page_delay: self.setup_page_delay(conn),
             };
             info!(conn, reconfigure = request.reconfigure, "setup started");
@@ -1473,11 +1480,11 @@ impl Core {
         invalid: Option<Text>,
         effects: &mut Vec<Effect>,
     ) {
-        let Some(conn) = self
+        let Some((conn, language)) = self
             .setup
             .as_ref()
             .filter(|s| s.id == setup)
-            .map(|s| s.conn)
+            .map(|s| (s.conn, s.language.clone()))
         else {
             return;
         };
@@ -1506,7 +1513,14 @@ impl Core {
             current.waiting = Some(waiting);
             current.shown = number;
         }
-        let invalid = invalid.map(|message| message.to_map());
+        let mut page = page;
+        let mut invalid = invalid.map(|message| message.to_map());
+        if let Some(language) = &language {
+            localize(&mut page, language);
+            invalid
+                .iter_mut()
+                .for_each(|texts| for_language(texts, language));
+        }
         let message = outgoing::setup_page(page, invalid);
         effects.push(Effect::Send { conn, message });
     }
@@ -1543,7 +1557,13 @@ impl Core {
                 // `ABORTED` is for the Remote to set.
                 _ => IntegrationSetupError::Other,
             };
-            (code, error.message().map(Text::to_map))
+            let mut message = error.message().map(Text::to_map);
+            if let Some(language) = &current.language {
+                message
+                    .iter_mut()
+                    .for_each(|texts| for_language(texts, language));
+            }
+            (code, message)
         });
         if error.is_none() {
             info!(conn, "setup completed");
@@ -5212,6 +5232,103 @@ mod tests {
         let summary = summary(&effects);
         assert_eq!(summary[2]["language"], "fr");
         assert_eq!(summary[2]["reconfigure"], false);
+    }
+
+    #[test]
+    fn the_texts_of_a_setup_are_sent_in_the_language_of_the_user() {
+        let all = |en: &str| {
+            Text::en(en)
+                .with("de", format!("{en} DE"))
+                .with("fr", format!("{en} FR"))
+        };
+        let page = || {
+            Page::Input(
+                Form::new(all("Pairing"))
+                    .field(Field::number("port", all("Port"), 80).unit(all("s")))
+                    .field(Field::dropdown("d", all("Device"), [("a", all("A"))]))
+                    .field(Field::label("l", all("Note"), all("Read")))
+                    .field(Field::password("pin", all("PIN"))),
+            )
+        };
+        let confirmation = || {
+            Page::Confirmation(
+                Confirmation::new(all("Sure?"))
+                    .message(all("Press"))
+                    .footer(all("Then")),
+            )
+        };
+        let start = |core: &mut Core, language: Value| {
+            let data = json!({ "setup_data": {}, "language": language });
+            let effects = core.handle(request(1, 10, "setup_driver", Some(data)));
+            match effects.last() {
+                Some(Effect::StartSetup { setup, .. }) => *setup,
+                other => panic!("the setup does not start: {other:?}"),
+            }
+        };
+        let de = |en: &str| json!({ "de_AT": format!("{en} DE"), "en": en });
+
+        let mut core = core_with_flow(Some("0.20.0"));
+        let setup = start(&mut core, json!("de_AT"));
+        let invalid = Some(all("Wrong PIN"));
+        let effects = core.handle(Input::SetupPage {
+            setup,
+            number: 1,
+            page: page(),
+            invalid,
+        });
+        let event = data(&effects[0]);
+        assert_eq!(event["error_message"], de("Wrong PIN"));
+        let input = &event["require_user_action"]["input"];
+        assert_eq!(input["title"], de("Pairing"));
+        let settings = &input["settings"];
+        assert_eq!(settings[0]["label"], de("Port"));
+        assert_eq!(settings[0]["field"]["number"]["unit"], de("s"));
+        assert_eq!(
+            settings[1]["field"]["dropdown"]["items"][0]["label"],
+            de("A")
+        );
+        assert_eq!(settings[2]["field"]["label"]["value"], de("Read"));
+        assert_eq!(settings[3]["label"], de("PIN"));
+
+        let effects = core.handle(Input::SetupPage {
+            setup,
+            number: 2,
+            page: confirmation(),
+            invalid: None,
+        });
+        let event = data(&effects[0]);
+        let shown = &event["require_user_action"]["confirmation"];
+        assert_eq!(shown["title"], de("Sure?"));
+        assert_eq!(shown["message1"], de("Press"));
+        assert_eq!(shown["message2"], de("Then"));
+
+        let effects = finish(&mut core, setup, Err(SetupError::not_found(all("None"))));
+        assert_eq!(data(&effects[0])["error_message"], de("None"));
+
+        // An older Remote: the message in a field of the page, also in one language.
+        let mut core = core_with_flow(Some("0.18.3"));
+        let setup = start(&mut core, json!("fr"));
+        let effects = core.handle(Input::SetupPage {
+            setup,
+            number: 1,
+            page: page(),
+            invalid: Some(all("Wrong PIN")),
+        });
+        let settings = &data(&effects[0])["require_user_action"]["input"]["settings"];
+        assert_eq!(
+            settings[0]["field"]["label"]["value"],
+            json!({ "fr": "Wrong PIN FR", "en": "Wrong PIN" })
+        );
+
+        // The language is not known: all languages.
+        let mut core = core_with_flow(Some("0.20.0"));
+        let setup = start(&mut core, Value::Null);
+        let effects = show(&mut core, setup, page(), None);
+        let title = &data(&effects[0])["require_user_action"]["input"]["title"];
+        assert_eq!(
+            title,
+            &json!({ "en": "Pairing", "de": "Pairing DE", "fr": "Pairing FR" })
+        );
     }
 
     #[test]

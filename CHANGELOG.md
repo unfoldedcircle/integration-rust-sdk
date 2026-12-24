@@ -361,6 +361,12 @@ _Changes in the next release_
 
 ### Changed
 
+- The texts of setup pages, the message of a page that asks again, and the message of a setup error are sent in the
+  language of the user and in English only, as the Integration API asks, instead of every language of a catalog and
+  of the library. The language is the one of the setup request, or else the Remote's (`SetupContext::language`). A text
+  without it takes the same language without or with another region, under the code the Remote asked for, or else
+  English; a text in neither, and every text of a setup whose language is not known, keep all languages. The intro
+  page of the metadata keeps all languages (#240).
 - A handler's `CommandError::ServiceUnavailable`, and that of a media browser, is sent with the text code
   `DEVICE_UNREACHABLE` or `DEVICE_UNAUTHORIZED` when the entity belongs to a device that the driver reported as
   `Unreachable` or `Unauthorized`. Before, the text code was always `SERVICE_UNAVAILABLE`. The status code is 503 as
