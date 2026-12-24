@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-0cacedf1.js";
+            window.path_to_searchindex_js = "searchindex-12ad5573.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -419,10 +419,13 @@ error when the device can’t be reached or refused the credentials:</p>
 </thead>
 <tbody>
 <tr><td><code>Unreachable(reason)</code></td><td>reports <code>Unreachable</code> and tries again after a delay</td></tr>
-<tr><td><code>Unauthorized(reason)</code></td><td>reports <code>Unauthorized</code> and doesn’t try again by itself, only at a wake or <code>retry</code></td></tr>
+<tr><td><code>Unauthorized(reason)</code></td><td>reports <code>Unauthorized</code> and doesn’t try again by itself, only at a wake after the rejection or a <code>retry</code></td></tr>
 </tbody>
 </table>
 </div>
+<p>Each attempt with refused credentials is a failed login on the device, and some devices block an address after a
+number of them. So a wake that came while the refused attempt ran doesn’t count, as the <code>connect</code> that a Remote sends
+right after it woke up. A <code>retry</code> during the attempt does: call it when the driver got new credentials.</p>
 <p>The <code>Link</code> of one connection:</p>
 <div class="table-wrapper">
 <table>
