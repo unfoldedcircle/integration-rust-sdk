@@ -247,6 +247,9 @@ choice is the volume of the loudest player that is switched on. A change moves e
 are at 0 when the group is at 0, and at 100 when it is at 100. `group_muted` is true if every player that can be muted
 is.
 
+Calculate every change from the levels before the first one, until a player is changed on its own or the group changes.
+Calculated from the current levels, the balance is lost: 8 and 4 become 4 and 2, and then 8 and 6.
+
 A player that can only be stepped up and down has no level: leave it out of the calculated volume, and step it with
 `GroupVolumeUp` and `GroupVolumeDown`. If no player of the group has a level, don't report `group_volume`, and answer
 `GroupVolume(level)` with `CommandError::BadRequest`.
