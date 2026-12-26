@@ -23,7 +23,7 @@ Current State Analysis at commit `7cbc96b` (`main`), paths relative to `crates/u
 `uc_api`.
 
 **Non-Goals:** helpers that keep group state or report a change for every affected player;
-calculating a group volume; moving the playback between players; a check that a member is an
+calculating a group volume; choosing the source of a transfer; a check that a member is an
 entity of the driver (a member may be a player the driver offers but the Remote has not
 configured, and the driver is the one that knows its players).
 
@@ -33,7 +33,7 @@ configured, and the driver is the one that knows its players).
 
 ```rust
 #[non_exhaustive]
-pub enum MediaPlayerFeature { /* … */ Grouping, GroupVolume, GroupMute }
+pub enum MediaPlayerFeature { /* … */ Grouping, GroupVolume, GroupMute, TransferPlayback }
 
 /// A player of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -59,6 +59,9 @@ impl MediaPlayerUpdate {
     /// Whether all players of the group are muted.
     #[must_use]
     pub fn group_muted(self, muted: bool) -> Self;
+    /// The players whose playback can be moved to this player.
+    #[must_use]
+    pub fn transfer_sources(self, sources: impl IntoIterator<Item = GroupMember>) -> Self;
 }
 
 #[non_exhaustive]
@@ -82,6 +85,9 @@ pub enum MediaPlayerCommand {
     GroupMute,
     GroupUnmute,
     GroupMuteToggle,
+    /// Move the playback of the source to this player. None: the driver takes a playing player.
+    #[non_exhaustive]
+    TransferPlayback { source: Option<String> },
 }
 ```
 
@@ -109,6 +115,9 @@ Not a breaking change: both enums are `non_exhaustive`.
 - **The group volume follows the volume**: `GroupVolume` is read and checked like `Volume`.
 - **A group command can arrive at any member**, also at one that follows a leader. The library
   passes it on as it is; the book states that the driver sends the change to the leader.
+- **`TransferPlayback` keeps `source` optional**, unlike the two commands for `unjoin`: a driver that
+  ignores the source moves the wrong playback, but one variant with a named field shows it, and both
+  cases are the same action.
 - **`GroupMember` is the library's type**, not the one of `uc_api` (ADR 0003). It has private
   fields and a builder, like `MediaItem`.
 - **Entity ids are texts**, the ids of the driver, as everywhere in the public API.

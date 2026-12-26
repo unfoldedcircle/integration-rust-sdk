@@ -23,12 +23,13 @@ may still change before it is merged.
 - `MediaPlayerCommand::Join`, `Unjoin`, `UnjoinMembers` and `SetGroup` are the typed group commands,
   `GroupVolume`, `GroupVolumeUp`, `GroupVolumeDown`, `GroupMute`, `GroupUnmute` and
   `GroupMuteToggle` those of the group volume.
+- `MediaPlayerFeature::TransferPlayback`, `MediaPlayerUpdate::transfer_sources` and
+  `MediaPlayerCommand::TransferPlayback`: the playback of another player moves to the player.
 - `uc_api` is updated from `v0.24.0` to the release with the group model.
 
 The model only. Helpers which build on it (names from the entities of the driver, a group change
 reported for every affected player, a group volume calculated from the members) are a later change,
-once the contract is agreed. `uc_api` also has names for moving the playback of one player to
-another; the Remote may support that later, and the library follows with a change of its own.
+once the contract is agreed.
 
 Integration API: no new message. The feature is part of `available_entities`, the attributes of
 `entity_change` and `entity_states`, the commands arrive with `entity_command`. They belong to
@@ -45,7 +46,8 @@ None.
 
 ### Modified Capabilities
 
-- `media-player`: a group is reported with typed values; the group commands arrive typed.
+- `media-player`: a group and the sources of a playback transfer are reported with typed values;
+  the group commands and the transfer arrive typed.
 
 ## Impact
 
