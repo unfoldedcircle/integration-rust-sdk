@@ -97,3 +97,26 @@ characters of the name of a player, and SHALL NOT send an empty name.
 #### Scenario: A long name
 - **WHEN** a driver reports a group member with a name of 100 characters
 - **THEN** the name of the member has the first 64 characters
+
+### Requirement: A playback transfer is offered and arrives typed
+A driver SHALL be able to define a media player with the feature `transfer_playback` and to report the
+players whose playback can be moved to it as the attribute `transfer_sources`, sent like the group
+lists. The handler SHALL receive `transfer_playback` as the command to move the playback of the player
+in `source` to the player, or of a player the driver selects if there is no `source`. A `source` that
+is not a text SHALL be answered with code 400.
+
+#### Scenario: Reporting a source
+- **WHEN** a driver reports the transfer source kitchen with the name `Kitchen`
+- **THEN** the attribute `transfer_sources` is `[{"entity_id": "kitchen", "name": "Kitchen"}]`
+
+#### Scenario: Moving the playback of a player
+- **WHEN** a Remote sends `transfer_playback` with `source: "kitchen"`
+- **THEN** the handler receives the command to move the playback of kitchen to the player
+
+#### Scenario: No source
+- **WHEN** a Remote sends `transfer_playback` without parameters
+- **THEN** the handler receives the command to move the playback without a source
+
+#### Scenario: A source of the wrong type
+- **WHEN** a Remote sends `transfer_playback` with `source: ["kitchen"]`
+- **THEN** it receives `result` with code 400 and the handler is not called
