@@ -2,7 +2,7 @@
 
 ## 1. Wire model
 
-- [ ] 1.1 **Gate:** `uc_api` is released with the group model (api-model-rs#62). `Cargo.toml`: the new tag. Until then the implementation branch may use the commit of that pull request, and is not merged.
+- [x] 1.1 **Gate:** `uc_api` is released with the group model (api-model-rs#62). `Cargo.toml`: the new tag. Until then the implementation branch may use the commit of that pull request, and is not merged.
 
 ## 2. Library
 
