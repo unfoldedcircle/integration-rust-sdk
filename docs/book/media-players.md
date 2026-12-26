@@ -150,9 +150,10 @@ invalid parameter with a bad request (400): `volume` above 100, an unknown repea
 | `ClearPlaylist` | |
 | `Join { members }`, `Unjoin`, `UnjoinMembers { members }`, `SetGroup { members }` | see [speaker groups](#speaker-groups) |
 | `GroupVolume(level)`, `GroupVolumeUp`, `GroupVolumeDown`, `GroupMuteToggle`, `GroupMute`, `GroupUnmute` | see [speaker groups](#speaker-groups) |
+| `TransferPlayback { source }` | see [playback transfer](#playback-transfer) |
 | `Simple(name)` | a simple command of the entity |
 
-`Seek`, `PlayMedia`, `Join`, `UnjoinMembers` and `SetGroup` may get more fields later, so match them with `..`. The library does not check a command
+`Seek`, `PlayMedia`, `Join`, `UnjoinMembers`, `SetGroup` and `TransferPlayback` may get more fields later, so match them with `..`. The library does not check a command
 against the features of the entity: a handler answers what it does not support with `CommandError::NotImplemented`.
 
 A command id that is not a command of the Integration API reaches the handler as `Simple`, with its name. This is how
@@ -245,6 +246,23 @@ Neither the library nor the Remote calculates a group volume. For a device witho
 choice is the volume of the loudest player that is switched on. A change moves every player in proportion, so that all
 are at 0 when the group is at 0, and at 100 when it is at 100. `group_muted` is true if every player that can be muted
 is.
+
+A player that can only be stepped up and down has no level: leave it out of the calculated volume, and step it with
+`GroupVolumeUp` and `GroupVolumeDown`. If no player of the group has a level, don't report `group_volume`, and answer
+`GroupVolume(level)` with `CommandError::BadRequest`.
+
+## Playback transfer
+
+A player with the feature `TransferPlayback` can take over the playback of another player, for example to continue
+listening in another room. Like the speaker groups, it is not part of a released Integration API yet.
+
+- `transfer_sources` are the players whose playback can be moved to this one now, as `GroupMember`: players with a
+  playback of their own, not those that follow the leader of a group, and not this player. Update them when they change.
+- `TransferPlayback { source }` arrives at the player that takes over. `source` is the entity id of the player whose
+  playback moves. `None` means a player that is playing, and the driver selects it; if there is none, answer
+  `CommandError::BadRequest`.
+- The source stops, and this player continues if the source was playing. If it follows the leader of a group, it leaves
+  that group first.
 
 ## The play position
 

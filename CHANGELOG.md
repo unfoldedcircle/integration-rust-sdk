@@ -17,6 +17,8 @@ _Changes in the next release_
   `UnjoinMembers`, `SetGroup`, `GroupVolume`, `GroupVolumeUp`, `GroupVolumeDown`, `GroupMute`, `GroupUnmute` and
   `GroupMuteToggle`. A group member can be a player a Remote has not configured. The library sends at most 64 characters
   of a name and does not limit the lists.
+- Playback transfer for the media player, for the same Integration API: `MediaPlayerFeature::TransferPlayback`,
+  `MediaPlayerUpdate::transfer_sources` and `MediaPlayerCommand::TransferPlayback`.
 - Hubs: `IntegrationHandle::add_hub(id)` adds a device whose entities are known only after the driver has connected
   to it, and returns a `HubHandle` (module `hub`). A hub is wanted while a Remote is connected, awake and has not asked
   to disconnect, also without entities and without a subscription. Wakes, releases and the supervisor work as for any

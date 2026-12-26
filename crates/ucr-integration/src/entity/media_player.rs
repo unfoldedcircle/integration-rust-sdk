@@ -303,6 +303,10 @@ features! {
     /// The whole group can be muted and unmuted: it reports
     /// [`group_muted`](MediaPlayerUpdate::group_muted).
     GroupMute,
+    /// It can take over the playback of another player: it reports its
+    /// [`transfer_sources`](MediaPlayerUpdate::transfer_sources), and handles
+    /// [`TransferPlayback`](MediaPlayerCommand::TransferPlayback).
+    TransferPlayback,
 }
 
 /// The most characters of the name of a player of a group.
@@ -893,6 +897,18 @@ impl MediaPlayerUpdate {
         self.set(Attribute::GroupMuted, muted)
     }
 
+    /// Sets the players whose playback can be moved to this player now, without this player and
+    /// without players that follow the leader of a group. For the feature
+    /// [`TransferPlayback`](MediaPlayerFeature::TransferPlayback).
+    ///
+    /// All players are sent; the Remote limits their number. A player without an entity id is left
+    /// out.
+    #[must_use]
+    pub fn transfer_sources(self, sources: impl IntoIterator<Item = GroupMember>) -> Self {
+        let attribute = Attribute::TransferSources;
+        self.set(attribute, group_players(attribute, sources))
+    }
+
     /// Sets the title of the playlist that is playing.
     #[must_use]
     pub fn playlist(self, title: impl Into<String>) -> Self {
@@ -1100,6 +1116,15 @@ pub enum MediaPlayerCommand {
     GroupMute,
     /// Unmute the whole group.
     GroupUnmute,
+    /// Move the playback of another player to this player. The source stops, and this player
+    /// continues if the source was playing. A player that follows the leader of a group leaves that
+    /// group first.
+    #[non_exhaustive]
+    TransferPlayback {
+        /// The entity id of the player whose playback moves. None: a player that is playing, the
+        /// driver selects it.
+        source: Option<String>,
+    },
     /// A command that is not one of the above: one of the simple commands of the entity
     /// ([`with_simple_commands`](Entity::<MediaPlayer>::with_simple_commands)). Answer a name
     /// the driver does not know with [`CommandError::NotImplemented`].
@@ -1241,6 +1266,7 @@ impl MediaPlayerCommand {
             Self::GroupMuteToggle => Wire::GroupMuteToggle.as_ref(),
             Self::GroupMute => Wire::GroupMute.as_ref(),
             Self::GroupUnmute => Wire::GroupUnmute.as_ref(),
+            Self::TransferPlayback { .. } => Wire::TransferPlayback.as_ref(),
             Self::Simple(name) => return Cow::Owned(name.clone()),
             Self::Hold { command } => return command.name(),
             Self::Release { .. } => Wire::StopSend.as_ref(),
@@ -1385,8 +1411,9 @@ impl EntityKind for MediaPlayer {
             Wire::GroupMuteToggle => Command::GroupMuteToggle,
             Wire::GroupMute => Command::GroupMute,
             Wire::GroupUnmute => Command::GroupUnmute,
-            // Not supported yet: like a command `uc_api` does not know.
-            Wire::TransferPlayback => Command::Simple(cmd_id.to_owned()),
+            Wire::TransferPlayback => Command::TransferPlayback {
+                source: params.text("source")?.map(str::to_owned),
+            },
             // The engine answers it for a player with press-and-hold; others do not get it.
             Wire::StopSend => return Err(CommandError::unknown_command(cmd_id)),
         })
@@ -1561,7 +1588,7 @@ mod tests {
     fn every_feature_has_a_name_of_its_own() {
         let names: std::collections::BTreeSet<_> =
             MediaPlayerFeature::ALL.iter().map(|f| f.name()).collect();
-        assert_eq!(names.len(), 50);
+        assert_eq!(names.len(), 51);
         assert!(names.contains("search_media_classes") && names.contains("color_buttons"));
     }
 
@@ -1850,6 +1877,40 @@ mod tests {
                 Err(CommandError::BadRequest(_))
             ));
         }
+    }
+
+    #[test]
+    fn the_playback_transfer() {
+        let attributes = |update: MediaPlayerUpdate| Value::Object(MediaPlayer::attributes(update));
+        let def = MediaPlayer::entity("m", "M")
+            .with_features([MediaPlayerFeature::TransferPlayback])
+            .def;
+        assert_eq!(def.features, vec!["transfer_playback"]);
+        let update = MediaPlayerUpdate::new()
+            .transfer_sources([GroupMember::new("kitchen").with_name("Kitchen")]);
+        assert_eq!(
+            attributes(update),
+            json!({ "transfer_sources": [{ "entity_id": "kitchen", "name": "Kitchen" }] })
+        );
+
+        let with_source = MediaPlayerCommand::TransferPlayback {
+            source: Some("kitchen".to_owned()),
+        };
+        assert_eq!(with_source.name(), "transfer_playback");
+        assert_eq!(
+            parse("transfer_playback", json!({ "source": "kitchen" })),
+            Ok(with_source)
+        );
+        assert_eq!(
+            parse("transfer_playback", json!({})),
+            Ok(MediaPlayerCommand::TransferPlayback { source: None })
+        );
+        assert_eq!(
+            parse("transfer_playback", json!({ "source": ["kitchen"] })),
+            Err(CommandError::BadRequest(
+                "invalid parameter: source".to_owned()
+            ))
+        );
     }
 
     #[test]
