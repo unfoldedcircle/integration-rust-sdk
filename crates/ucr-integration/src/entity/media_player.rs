@@ -5,6 +5,7 @@ use std::str::FromStr;
 use std::time::SystemTime;
 
 use serde_json::{Map, Value};
+use tracing::warn;
 use uc_api::MediaPlayerAttribute as Attribute;
 
 use super::params::Params;
@@ -289,6 +290,115 @@ features! {
     SearchMedia,
     /// It reports the media classes a search can be limited to.
     SearchMediaClasses,
+    /// It can be grouped with other players for synchronous playback: it reports its
+    /// [`group_members`](MediaPlayerUpdate::group_members) and
+    /// [`group_candidates`](MediaPlayerUpdate::group_candidates), and handles
+    /// [`Join`](MediaPlayerCommand::Join), [`Unjoin`](MediaPlayerCommand::Unjoin),
+    /// [`UnjoinMembers`](MediaPlayerCommand::UnjoinMembers) and
+    /// [`SetGroup`](MediaPlayerCommand::SetGroup).
+    Grouping,
+    /// The volume of the whole group can be set and stepped up and down: it reports its
+    /// [`group_volume`](MediaPlayerUpdate::group_volume).
+    GroupVolume,
+    /// The whole group can be muted and unmuted: it reports
+    /// [`group_muted`](MediaPlayerUpdate::group_muted).
+    GroupMute,
+    /// It can take over the playback of another player: it reports its
+    /// [`transfer_sources`](MediaPlayerUpdate::transfer_sources), and handles
+    /// [`TransferPlayback`](MediaPlayerCommand::TransferPlayback).
+    TransferPlayback,
+}
+
+/// The most characters of the name of a player of a group.
+const MAX_GROUP_MEMBER_NAME: usize = 64;
+
+/// A player of a group: one that plays in sync with another, or one that can be grouped with
+/// it. For the feature [`Grouping`](MediaPlayerFeature::Grouping).
+///
+/// The player is an entity the driver offers; a Remote does not need to have it configured.
+/// For a player it has not configured, a Remote shows the name given here; for a configured
+/// one it shows the name of the entity.
+///
+/// ```
+/// use ucr_integration::entity::{GroupMember, MediaPlayerUpdate};
+///
+/// let update = MediaPlayerUpdate::new()
+///     .group_members([
+///         GroupMember::new("media_player.living_room").with_name("Living room"),
+///         GroupMember::new("media_player.kitchen").with_name("Kitchen"),
+///     ])
+///     .group_candidates([GroupMember::new("media_player.bedroom").with_name("Bedroom")]);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GroupMember {
+    entity_id: String,
+    name: Option<String>,
+    fixed: bool,
+}
+
+impl GroupMember {
+    /// The player with this entity id of the driver.
+    pub fn new(entity_id: impl Into<String>) -> Self {
+        Self {
+            entity_id: entity_id.into(),
+            name: None,
+            fixed: false,
+        }
+    }
+
+    /// Sets the name a Remote shows for the player if it has not configured it. At most 64
+    /// characters are sent.
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Marks a member that cannot be removed from the group. For
+    /// [`group_members`](MediaPlayerUpdate::group_members).
+    #[must_use]
+    pub fn fixed(mut self) -> Self {
+        self.fixed = true;
+        self
+    }
+}
+
+/// The players of a group attribute as the API defines them. A player without an entity id is
+/// left out, a name is cut to its limit, an empty name is not sent. The number of players is
+/// not limited: that is for the Remote to do.
+fn group_players(
+    attribute: Attribute,
+    players: impl IntoIterator<Item = GroupMember>,
+) -> Vec<Value> {
+    let attribute = attribute.as_ref();
+    let mut players: Vec<GroupMember> = players.into_iter().collect();
+    players.retain(|player| {
+        let has_id = !player.entity_id.is_empty();
+        if !has_id {
+            warn!("a player of `{attribute}` without an entity id is not sent");
+        }
+        has_id
+    });
+    let player = |player: GroupMember| {
+        let mut object = Map::with_capacity(3);
+        if player.fixed {
+            object.insert("fixed".to_owned(), true.into());
+        }
+        if let Some(mut name) = player.name.filter(|name| !name.is_empty()) {
+            if let Some((end, _)) = name.char_indices().nth(MAX_GROUP_MEMBER_NAME) {
+                let entity_id = &player.entity_id;
+                warn!(
+                    %entity_id,
+                    "the name of a player of `{attribute}` is cut to {MAX_GROUP_MEMBER_NAME} characters"
+                );
+                name.truncate(end);
+            }
+            object.insert("name".to_owned(), name.into());
+        }
+        object.insert("entity_id".to_owned(), player.entity_id.into());
+        Value::Object(object)
+    };
+    players.into_iter().map(player).collect()
 }
 
 /// The kind of a media player.
@@ -746,6 +856,59 @@ impl MediaPlayerUpdate {
         self.set(Attribute::SearchMediaClasses, classes)
     }
 
+    /// Sets the players grouped with this one for synchronous playback, this player included,
+    /// with the leader of the group first if the device has one. No players: the player is not
+    /// grouped. For the feature [`Grouping`](MediaPlayerFeature::Grouping).
+    ///
+    /// Every player of a group reports the same members. When a group changes, update each
+    /// player that joined, left or stayed. A player that is a permanent group of other players
+    /// reports its speakers and not itself.
+    ///
+    /// All players given are sent. A Remote limits their number.
+    #[must_use]
+    pub fn group_members(self, members: impl IntoIterator<Item = GroupMember>) -> Self {
+        let attribute = Attribute::GroupMembers;
+        self.set(attribute, group_players(attribute, members))
+    }
+
+    /// Sets the players that can be added to the group of this player, without this player. The
+    /// current members are not needed: a Remote offers both lists to the user. For the feature
+    /// [`Grouping`](MediaPlayerFeature::Grouping).
+    ///
+    /// All players given are sent. A Remote limits their number.
+    #[must_use]
+    pub fn group_candidates(self, candidates: impl IntoIterator<Item = GroupMember>) -> Self {
+        let attribute = Attribute::GroupCandidates;
+        self.set(attribute, group_players(attribute, candidates))
+    }
+
+    /// Sets the volume of the whole group, from 0 to 100. Larger values are reported as 100.
+    /// Every player of a group reports the same one; for a player that is not grouped it is its
+    /// own volume. For the feature [`GroupVolume`](MediaPlayerFeature::GroupVolume).
+    #[must_use]
+    pub fn group_volume(self, volume: u8) -> Self {
+        self.set(Attribute::GroupVolume, volume.min(100))
+    }
+
+    /// Sets whether all players of the group that can be muted are muted. For the feature
+    /// [`GroupMute`](MediaPlayerFeature::GroupMute).
+    #[must_use]
+    pub fn group_muted(self, muted: bool) -> Self {
+        self.set(Attribute::GroupMuted, muted)
+    }
+
+    /// Sets the players whose playback can be moved to this player now, without this player and
+    /// without players that follow the leader of a group. For the feature
+    /// [`TransferPlayback`](MediaPlayerFeature::TransferPlayback).
+    ///
+    /// All players are sent; the Remote limits their number. A player without an entity id is left
+    /// out.
+    #[must_use]
+    pub fn transfer_sources(self, sources: impl IntoIterator<Item = GroupMember>) -> Self {
+        let attribute = Attribute::TransferSources;
+        self.set(attribute, group_players(attribute, sources))
+    }
+
     /// Sets the title of the playlist that is playing.
     #[must_use]
     pub fn playlist(self, title: impl Into<String>) -> Self {
@@ -909,6 +1072,59 @@ pub enum MediaPlayerCommand {
     },
     /// Remove all items from the playlist.
     ClearPlaylist,
+    /// Add these players to the group of this player. If it is not grouped, it keeps playing and
+    /// the others follow it. Players that are members already stay, and a player of another
+    /// group leaves that one first.
+    ///
+    /// A Remote sends the group commands to any player of a group. If the device only takes a
+    /// change at the leader or the permanent group, send it there: this player must not leave
+    /// its group to form a new one.
+    #[non_exhaustive]
+    Join {
+        /// The entity ids of the players to add. They are players the driver offers;
+        /// a Remote does not need to have them configured. Answer one the driver does not
+        /// know with [`CommandError::NotFound`].
+        members: Vec<String>,
+    },
+    /// This player leaves its group. Not an error if it is not grouped.
+    Unjoin,
+    /// Remove these players from the group of this player, which stays in it.
+    #[non_exhaustive]
+    UnjoinMembers {
+        /// The entity ids of the players to remove. One that is not a member of the
+        /// group is ignored: it must not be removed from another group.
+        members: Vec<String>,
+    },
+    /// Make the group consist of this player and these players: add the missing ones and remove
+    /// the others. No players: this player plays alone.
+    #[non_exhaustive]
+    SetGroup {
+        /// The entity ids of the players, like those of [`Join`](Self::Join). Answer a list that
+        /// leaves out a [`fixed`](GroupMember::fixed) member with an error.
+        members: Vec<String>,
+    },
+    /// Set the volume of the whole group to a level from 0 to 100. Of the player itself if it is
+    /// not grouped, as for the other group volume and mute commands.
+    GroupVolume(u8),
+    /// Step the volume of the whole group up.
+    GroupVolumeUp,
+    /// Step the volume of the whole group down.
+    GroupVolumeDown,
+    /// Toggle mute of the whole group.
+    GroupMuteToggle,
+    /// Mute the whole group.
+    GroupMute,
+    /// Unmute the whole group.
+    GroupUnmute,
+    /// Move the playback of another player to this player. The source stops, and this player
+    /// continues if the source was playing. A player that follows the leader of a group leaves that
+    /// group first.
+    #[non_exhaustive]
+    TransferPlayback {
+        /// The entity id of the player whose playback moves. None: a player that is playing, the
+        /// driver selects it.
+        source: Option<String>,
+    },
     /// A command that is not one of the above: one of the simple commands of the entity
     /// ([`with_simple_commands`](Entity::<MediaPlayer>::with_simple_commands)). Answer a name
     /// the driver does not know with [`CommandError::NotImplemented`].
@@ -964,8 +1180,10 @@ impl MediaPlayerCommand {
     /// The command id of the Integration API, as a Remote sends it, such as `play_pause`: for
     /// log lines and error texts, also of a command the driver does not support. The way back
     /// from [`from_name`](Self::from_name). A [`Simple`](Self::Simple) command is its name. A
-    /// [`Digit`](Self::Digit) above 9, which no Remote sends, is named `digit_9`. A
-    /// [`Hold`](Self::Hold) is named as its command, a [`Release`](Self::Release) `stop_send`.
+    /// [`Digit`](Self::Digit) above 9, which no Remote sends, is named `digit_9`.
+    /// [`Unjoin`](Self::Unjoin) and [`UnjoinMembers`](Self::UnjoinMembers) are both `unjoin`, the
+    /// one command of the API, without and with members. A [`Hold`](Self::Hold) is named as its
+    /// command, a [`Release`](Self::Release) `stop_send`.
     ///
     /// The name stays valid after the command is taken apart: a fixed name is a `'static` text,
     /// and only the name of a simple command is copied.
@@ -1038,6 +1256,17 @@ impl MediaPlayerCommand {
             Self::SelectSource(_) => Wire::SelectSource.as_ref(),
             Self::SelectSoundMode(_) => Wire::SelectSoundMode.as_ref(),
             Self::PlayMedia { .. } => Wire::PlayMedia.as_ref(),
+            Self::Join { .. } => Wire::Join.as_ref(),
+            // One command on the wire, without and with `group_members`.
+            Self::Unjoin | Self::UnjoinMembers { .. } => Wire::Unjoin.as_ref(),
+            Self::SetGroup { .. } => Wire::SetGroup.as_ref(),
+            Self::GroupVolume(_) => Wire::GroupVolume.as_ref(),
+            Self::GroupVolumeUp => Wire::GroupVolumeUp.as_ref(),
+            Self::GroupVolumeDown => Wire::GroupVolumeDown.as_ref(),
+            Self::GroupMuteToggle => Wire::GroupMuteToggle.as_ref(),
+            Self::GroupMute => Wire::GroupMute.as_ref(),
+            Self::GroupUnmute => Wire::GroupUnmute.as_ref(),
+            Self::TransferPlayback { .. } => Wire::TransferPlayback.as_ref(),
             Self::Simple(name) => return Cow::Owned(name.clone()),
             Self::Hold { command } => return command.name(),
             Self::Release { .. } => Wire::StopSend.as_ref(),
@@ -1082,6 +1311,7 @@ impl EntityKind for MediaPlayer {
             return Ok(Command::Simple(cmd_id.to_owned()));
         };
         let invalid = |name: &str| CommandError::BadRequest(format!("invalid parameter: {name}"));
+        let missing = |name: &str| CommandError::BadRequest(format!("missing parameter: {name}"));
         Ok(match command {
             Wire::On => Command::On,
             Wire::Off => Command::Off,
@@ -1161,6 +1391,29 @@ impl EntityKind for MediaPlayer {
                 }),
             },
             Wire::ClearPlaylist => Command::ClearPlaylist,
+            Wire::Join => Command::Join {
+                members: params
+                    .texts("group_members")?
+                    .ok_or_else(|| missing("group_members"))?,
+            },
+            Wire::Unjoin => match params.texts("group_members")? {
+                Some(members) => Command::UnjoinMembers { members },
+                None => Command::Unjoin,
+            },
+            Wire::SetGroup => Command::SetGroup {
+                members: params
+                    .texts("group_members")?
+                    .ok_or_else(|| missing("group_members"))?,
+            },
+            Wire::GroupVolume => Command::GroupVolume(params.required_integer("volume", 0..=100)?),
+            Wire::GroupVolumeUp => Command::GroupVolumeUp,
+            Wire::GroupVolumeDown => Command::GroupVolumeDown,
+            Wire::GroupMuteToggle => Command::GroupMuteToggle,
+            Wire::GroupMute => Command::GroupMute,
+            Wire::GroupUnmute => Command::GroupUnmute,
+            Wire::TransferPlayback => Command::TransferPlayback {
+                source: params.text("source")?.map(str::to_owned),
+            },
             // The engine answers it for a player with press-and-hold; others do not get it.
             Wire::StopSend => return Err(CommandError::unknown_command(cmd_id)),
         })
@@ -1335,7 +1588,7 @@ mod tests {
     fn every_feature_has_a_name_of_its_own() {
         let names: std::collections::BTreeSet<_> =
             MediaPlayerFeature::ALL.iter().map(|f| f.name()).collect();
-        assert_eq!(names.len(), 47);
+        assert_eq!(names.len(), 51);
         assert!(names.contains("search_media_classes") && names.contains("color_buttons"));
     }
 
@@ -1556,8 +1809,207 @@ mod tests {
         );
     }
 
+    #[test]
+    fn groups() {
+        let attributes = |update: MediaPlayerUpdate| Value::Object(MediaPlayer::attributes(update));
+        let def = MediaPlayer::entity("m", "M")
+            .with_features([MediaPlayerFeature::Grouping])
+            .def;
+        assert_eq!(def.features, vec!["grouping".to_owned()]);
+
+        let update = MediaPlayerUpdate::new()
+            .group_members([
+                GroupMember::new("living_room").with_name("Living room"),
+                GroupMember::new("kitchen"),
+            ])
+            .group_candidates([GroupMember::new("bedroom").with_name("Bedroom")]);
+        assert_eq!(
+            attributes(update),
+            json!({
+                "group_members": [
+                    { "entity_id": "living_room", "name": "Living room" },
+                    { "entity_id": "kitchen" }
+                ],
+                "group_candidates": [{ "entity_id": "bedroom", "name": "Bedroom" }]
+            })
+        );
+        // Not grouped, and nothing to group with.
+        let none = MediaPlayerUpdate::new()
+            .group_members([])
+            .group_candidates([]);
+        assert_eq!(
+            attributes(none),
+            json!({ "group_members": [], "group_candidates": [] })
+        );
+        // A member that cannot be removed.
+        let fixed = MediaPlayerUpdate::new().group_members([GroupMember::new("kitchen").fixed()]);
+        assert_eq!(
+            attributes(fixed),
+            json!({ "group_members": [{ "entity_id": "kitchen", "fixed": true }] })
+        );
+    }
+
+    #[test]
+    fn the_volume_of_a_group() {
+        let attributes = |update: MediaPlayerUpdate| Value::Object(MediaPlayer::attributes(update));
+        let def = MediaPlayer::entity("m", "M")
+            .with_features([
+                MediaPlayerFeature::GroupVolume,
+                MediaPlayerFeature::GroupMute,
+            ])
+            .def;
+        assert_eq!(def.features, vec!["group_volume", "group_mute"]);
+        let update = MediaPlayerUpdate::new().group_volume(40).group_muted(false);
+        assert_eq!(
+            attributes(update),
+            json!({ "group_volume": 40, "group_muted": false })
+        );
+        let update = MediaPlayerUpdate::new().group_volume(101);
+        assert_eq!(attributes(update), json!({ "group_volume": 100 }));
+
+        assert_eq!(
+            parse("group_volume", json!({ "volume": 40 })),
+            Ok(MediaPlayerCommand::GroupVolume(40))
+        );
+        for params in [json!({}), json!({ "volume": 101 })] {
+            assert!(matches!(
+                parse("group_volume", params),
+                Err(CommandError::BadRequest(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn the_playback_transfer() {
+        let attributes = |update: MediaPlayerUpdate| Value::Object(MediaPlayer::attributes(update));
+        let def = MediaPlayer::entity("m", "M")
+            .with_features([MediaPlayerFeature::TransferPlayback])
+            .def;
+        assert_eq!(def.features, vec!["transfer_playback"]);
+        let update = MediaPlayerUpdate::new()
+            .transfer_sources([GroupMember::new("kitchen").with_name("Kitchen")]);
+        assert_eq!(
+            attributes(update),
+            json!({ "transfer_sources": [{ "entity_id": "kitchen", "name": "Kitchen" }] })
+        );
+
+        let with_source = MediaPlayerCommand::TransferPlayback {
+            source: Some("kitchen".to_owned()),
+        };
+        assert_eq!(with_source.name(), "transfer_playback");
+        assert_eq!(
+            parse("transfer_playback", json!({ "source": "kitchen" })),
+            Ok(with_source)
+        );
+        assert_eq!(
+            parse("transfer_playback", json!({})),
+            Ok(MediaPlayerCommand::TransferPlayback { source: None })
+        );
+        assert_eq!(
+            parse("transfer_playback", json!({ "source": ["kitchen"] })),
+            Err(CommandError::BadRequest(
+                "invalid parameter: source".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn group_lists_as_given_and_names_within_the_limit() {
+        let attributes = |update: MediaPlayerUpdate| Value::Object(MediaPlayer::attributes(update));
+        let players = |count: usize| (0..count).map(|i| GroupMember::new(format!("p{i}")));
+
+        // The number of players is not limited by the library.
+        let update = MediaPlayerUpdate::new()
+            .group_members(players(40))
+            .group_candidates(players(70));
+        let sent = attributes(update);
+        let members = sent["group_members"].as_array().unwrap();
+        assert_eq!(members.len(), 40);
+        assert_eq!(members[0], json!({ "entity_id": "p0" }));
+        assert_eq!(members[39], json!({ "entity_id": "p39" }));
+        assert_eq!(sent["group_candidates"].as_array().unwrap().len(), 70);
+
+        // A name is cut by characters; an empty name and a player without an id are not sent.
+        let update = MediaPlayerUpdate::new().group_members([
+            GroupMember::new("a").with_name("ä".repeat(100)),
+            GroupMember::new("b").with_name("ä".repeat(64)),
+            GroupMember::new("c").with_name(""),
+            GroupMember::new("").with_name("No id"),
+        ]);
+        let sent = attributes(update);
+        let members = sent["group_members"].as_array().unwrap();
+        assert_eq!(members.len(), 3);
+        assert_eq!(members[0]["name"], "ä".repeat(64));
+        assert_eq!(members[1]["name"], "ä".repeat(64));
+        assert_eq!(members[2], json!({ "entity_id": "c" }));
+    }
+
     fn parse(cmd_id: &str, params: Value) -> Result<MediaPlayerCommand, CommandError> {
         MediaPlayer::parse_command(cmd_id, map(params))
+    }
+
+    #[test]
+    fn group_commands() {
+        assert_eq!(
+            parse("join", json!({ "group_members": ["kitchen", "bedroom"] })),
+            Ok(MediaPlayerCommand::Join {
+                members: vec!["kitchen".into(), "bedroom".into()]
+            })
+        );
+        assert_eq!(parse("unjoin", json!({})), Ok(MediaPlayerCommand::Unjoin));
+        assert_eq!(
+            parse("unjoin", json!({ "group_members": null })),
+            Ok(MediaPlayerCommand::Unjoin)
+        );
+        assert_eq!(
+            parse("unjoin", json!({ "group_members": ["bedroom"] })),
+            Ok(MediaPlayerCommand::UnjoinMembers {
+                members: vec!["bedroom".into()]
+            })
+        );
+        // The number of players is not checked: the limits are the Remote's.
+        let members: Vec<String> = (0..40).map(|i| format!("p{i}")).collect();
+        assert_eq!(
+            parse("join", json!({ "group_members": members })),
+            Ok(MediaPlayerCommand::Join { members })
+        );
+        assert_eq!(
+            parse("set_group", json!({ "group_members": ["kitchen"] })),
+            Ok(MediaPlayerCommand::SetGroup {
+                members: vec!["kitchen".into()]
+            })
+        );
+        // Play alone.
+        assert_eq!(
+            parse("set_group", json!({ "group_members": [] })),
+            Ok(MediaPlayerCommand::SetGroup { members: vec![] })
+        );
+
+        for (cmd_id, params, error) in [
+            ("join", json!({}), "missing parameter: group_members"),
+            ("set_group", json!({}), "missing parameter: group_members"),
+            (
+                "join",
+                json!({ "group_members": "kitchen" }),
+                "invalid parameter: group_members",
+            ),
+            (
+                "join",
+                json!({ "group_members": ["kitchen", 1] }),
+                "invalid parameter: group_members",
+            ),
+            (
+                "unjoin",
+                json!({ "group_members": 1 }),
+                "invalid parameter: group_members",
+            ),
+        ] {
+            assert_eq!(
+                parse(cmd_id, params),
+                Err(CommandError::BadRequest(error.into())),
+                "{cmd_id}"
+            );
+        }
     }
 
     #[test]
@@ -1578,6 +2030,11 @@ mod tests {
             ("mute_toggle", C::MuteToggle),
             ("mute", C::Mute),
             ("unmute", C::Unmute),
+            ("group_volume_up", C::GroupVolumeUp),
+            ("group_volume_down", C::GroupVolumeDown),
+            ("group_mute_toggle", C::GroupMuteToggle),
+            ("group_mute", C::GroupMute),
+            ("group_unmute", C::GroupUnmute),
             ("channel_up", C::ChannelUp),
             ("channel_down", C::ChannelDown),
             ("cursor_up", C::CursorUp),

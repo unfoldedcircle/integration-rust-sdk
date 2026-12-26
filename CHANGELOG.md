@@ -11,6 +11,14 @@ _Changes in the next release_
 
 ### Added
 
+- Speaker groups for the media player, for the Integration API that is in preparation: the features
+  `MediaPlayerFeature::Grouping`, `GroupVolume` and `GroupMute`, `GroupMember`, `MediaPlayerUpdate::group_members`,
+  `group_candidates`, `group_volume` and `group_muted`, and the commands `MediaPlayerCommand::Join`, `Unjoin`,
+  `UnjoinMembers`, `SetGroup`, `GroupVolume`, `GroupVolumeUp`, `GroupVolumeDown`, `GroupMute`, `GroupUnmute` and
+  `GroupMuteToggle`. A group member can be a player a Remote has not configured. The library sends at most 64 characters
+  of a name and does not limit the lists.
+- Playback transfer for the media player, for the same Integration API: `MediaPlayerFeature::TransferPlayback`,
+  `MediaPlayerUpdate::transfer_sources` and `MediaPlayerCommand::TransferPlayback`.
 - Hubs: `IntegrationHandle::add_hub(id)` adds a device whose entities are known only after the driver has connected
   to it, and returns a `HubHandle` (module `hub`). A hub is wanted while a Remote is connected, awake and has not asked
   to disconnect, also without entities and without a subscription. Wakes, releases and the supervisor work as for any
@@ -465,7 +473,7 @@ _Changes in the next release_
   reason; it comes from the type of the value, not from a file. A store succeeds once the new content has replaced the file, even if the
   directory cannot be synced afterwards. A leftover temporary file of an interrupted store is replaced, so the stored
   file always has mode `0600` on Unix.
-- Uses `uc_api` 0.27.1. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
+- Uses `uc_api` 0.28.0. Setup answers are read with its `IntegrationSetup`, which now ignores fields it does not know.
   `NumberField::steps` takes any number, so that a setup field can step by `0.5`.
 - Implements Integration API 0.21.1 (`INTEGRATION_API_VERSION`).
 - `ClimateCommand::HvacMode` is a struct variant with the optional target `temperature` a Remote may send with

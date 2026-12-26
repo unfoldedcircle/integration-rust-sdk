@@ -39,8 +39,8 @@ pub(crate) use self::handle::{add, add_media_player, add_voice_assistant};
 pub use self::ir_emitter::{IrEmitter, IrEmitterCommand, IrEmitterState, IrEmitterUpdate};
 pub use self::light::{Light, LightCommand, LightFeature, LightState, LightUpdate};
 pub use self::media_player::{
-    MediaPlayer, MediaPlayerCommand, MediaPlayerDeviceClass, MediaPlayerFeature, MediaPlayerState,
-    MediaPlayerUpdate, PlayAction, RepeatMode, StableIds,
+    GroupMember, MediaPlayer, MediaPlayerCommand, MediaPlayerDeviceClass, MediaPlayerFeature,
+    MediaPlayerState, MediaPlayerUpdate, PlayAction, RepeatMode, StableIds,
 };
 pub use self::number::{
     Number, NumberCommand, NumberDeviceClass, NumberDisplayMode, NumberFeature, NumberState,
@@ -331,7 +331,8 @@ mod tests {
         // The parameters of every command of a kind, so each one can be read.
         let media = json!({
             "media_position": 90, "volume": 50, "repeat": "ALL", "shuffle": true,
-            "source": "HDMI 1", "mode": "Movie", "media_id": "album-7"
+            "source": "HDMI 1", "mode": "Movie", "media_id": "album-7",
+            "group_members": ["media_player.kitchen"]
         });
         let others = json!({
             "position": 40, "hvac_mode": "HEAT", "temperature": 21, "option": "Red", "value": 3,
@@ -365,10 +366,14 @@ mod tests {
             "digit_9", "function_red", "function_green", "function_yellow", "function_blue",
             "home", "menu", "context_menu", "guide", "info", "back", "select_source",
             "select_sound_mode", "record", "my_recordings", "live", "eject", "open_close",
-            "audio_track", "subtitle", "settings", "play_media", "clear_playlist",
+            "audio_track", "subtitle", "settings", "play_media", "clear_playlist", "join", "unjoin",
+            "set_group", "group_volume", "group_volume_up", "group_volume_down",
+            "group_mute_toggle", "group_mute", "group_unmute",
             // A simple command.
             "SLEEP",
         );
+        // `unjoin` without members; with them it is `UnjoinMembers`, read above.
+        assert_eq!(MediaPlayerCommand::Unjoin.name(), "unjoin");
     }
 
     /// The name stays valid after the command is taken apart, as for a log line once the
