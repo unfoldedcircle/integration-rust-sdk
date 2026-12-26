@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-548b671c.js";
+            window.path_to_searchindex_js = "searchindex-f5a7756f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -335,11 +335,14 @@ invalid parameter with a bad request (400): <code>volume</code> above 100, an un
 <tr><td><code>Record</code>, <code>MyRecordings</code>, <code>Live</code>, <code>Eject</code>, <code>OpenClose</code>, <code>AudioTrack</code>, <code>Subtitle</code></td><td></td></tr>
 <tr><td><code>PlayMedia { media_id, media_type, action }</code></td><td>an item, usually one browsing returned; <code>action</code> <code>None</code> means now</td></tr>
 <tr><td><code>ClearPlaylist</code></td><td></td></tr>
+<tr><td><code>Join { members }</code>, <code>Unjoin</code>, <code>UnjoinMembers { members }</code>, <code>SetGroup { members }</code></td><td>see <a href="#speaker-groups">speaker groups</a></td></tr>
+<tr><td><code>GroupVolume(level)</code>, <code>GroupVolumeUp</code>, <code>GroupVolumeDown</code>, <code>GroupMuteToggle</code>, <code>GroupMute</code>, <code>GroupUnmute</code></td><td>see <a href="#speaker-groups">speaker groups</a></td></tr>
+<tr><td><code>TransferPlayback { source }</code></td><td>see <a href="#playback-transfer">playback transfer</a></td></tr>
 <tr><td><code>Simple(name)</code></td><td>a simple command of the entity</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>Seek</code> and <code>PlayMedia</code> may get more fields later, so match them with <code>..</code>. The library does not check a command
+<p><code>Seek</code>, <code>PlayMedia</code>, <code>Join</code>, <code>UnjoinMembers</code>, <code>SetGroup</code> and <code>TransferPlayback</code> may get more fields later, so match them with <code>..</code>. The library does not check a command
 against the features of the entity: a handler answers what it does not support with <code>CommandError::NotImplemented</code>.</p>
 <p>A command id that is not a command of the Integration API reaches the handler as <code>Simple</code>, with its name. This is how
 the commands of <code>with_simple_commands</code> arrive. A name has uppercase letters, digits and the characters
@@ -365,6 +368,84 @@ the driver keeps no list of its own:</p>
 <p>The way back is <code>name()</code>: the command id of the API, such as <code>play_pause</code>, for log lines and error texts, also of a
 command the driver doesn’t support. Every typed command has it, <code>SwitchCommand</code> and <code>RemoteCommand</code> as well; a simple
 command is its name.</p>
+<h2 id="speaker-groups"><a class="header" href="#speaker-groups">Speaker groups</a></h2>
+<p>A player with the feature <code>Grouping</code> can play in sync with other players, as multi-room audio systems offer. The
+Integration API for it is new and not released yet; a Remote that does not know it ignores the feature and the
+attributes.</p>
+<p>A driver reports two lists of <code>GroupMember</code>, a player with its entity id and a name:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>handle
+    .update(
+        MediaPlayerUpdate::new()
+            .group_members([
+                GroupMember::new("media_player.living_room").with_name("Living room"),
+                GroupMember::new("media_player.kitchen").with_name("Kitchen"),
+            ])
+            .group_candidates([GroupMember::new("media_player.bedroom").with_name("Bedroom")]),
+    )
+    .await?;
+<span class="boring">}</span></code></pre>
+<ul>
+<li><code>group_members</code> are the players of the group, this player included, with the leader first if the device has one.
+No players means the player is not grouped. Every player of a group reports the same members.
+A permanent group, a player that is a group of other players, reports its speakers and not itself. A member that
+cannot be removed is marked with <code>GroupMember::fixed</code>.</li>
+<li><code>group_candidates</code> are the players that can be added to the group, without this player. The current members are not
+needed. The driver decides which players fit together. A Remote offers both lists to the user.</li>
+<li><strong>When a group changes, update every player that joined, left or stayed.</strong> A Remote shows the group of each player
+from that player’s own members.</li>
+<li>A player in these lists is any player the driver offers. A Remote does not need to have it configured: it shows the
+name of the <code>GroupMember</code> for a player it has not configured, and the name of the entity for a configured one.</li>
+</ul>
+<p>The library sends all members and candidates given; the Remote limits their number. A name is cut to 64 characters, with
+a warning.</p>
+<p>The commands:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>What the driver does</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Join { members }</code></td><td>Adds the players to the group of this player. If it is not grouped, it keeps playing and the others follow it. Members that are in the group stay.</td></tr>
+<tr><td><code>Unjoin</code></td><td>This player leaves its group. Not an error if it is not grouped.</td></tr>
+<tr><td><code>UnjoinMembers { members }</code></td><td>Removes the players from the group of this player, which stays in it. A player of another group is ignored.</td></tr>
+<tr><td><code>SetGroup { members }</code></td><td>Makes the group consist of this player and the players. Without players, this player plays alone.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>members</code> are entity ids. The library answers a value that is not a list of texts with a bad request (400) and does not
+check the number of players. They can be players the
+Remote has not configured, so answer one the driver does not know with <code>CommandError::NotFound</code>. On the wire,
+<code>Unjoin</code> and <code>UnjoinMembers</code> are the one command <code>unjoin</code>, without and with <code>group_members</code>.</p>
+<p>A command can arrive at any player of a group, also at one that follows a leader. If the device only takes a change at
+the leader or at the permanent group, send it there: the player must not leave its group to form a new one.</p>
+<h3 id="the-volume-of-a-group"><a class="header" href="#the-volume-of-a-group">The volume of a group</a></h3>
+<p>With the features <code>GroupVolume</code> and <code>GroupMute</code> a Remote controls all players of a group together. Every player of the
+group reports the same <code>group_volume</code> and <code>group_muted</code>, and gets the commands <code>GroupVolume(level)</code>, <code>GroupVolumeUp</code>,
+<code>GroupVolumeDown</code>, <code>GroupMuteToggle</code>, <code>GroupMute</code> and <code>GroupUnmute</code>. For a player that is not grouped, they are its own
+volume and mute state. <code>volume</code> and <code>muted</code> stay those of the single player.</p>
+<p>Neither the library nor the Remote calculates a group volume. For a device without one, the driver can do it. A good
+choice is the volume of the loudest player that is switched on. A change moves every player in proportion, so that all
+are at 0 when the group is at 0, and at 100 when it is at 100. <code>group_muted</code> is true if every player that can be muted
+is.</p>
+<p>Calculate every change from the levels before the first one, until a player is changed on its own or the group changes.
+Calculated from the current levels, the balance is lost: 8 and 4 become 4 and 2, and then 8 and 6.</p>
+<p>A player that can only be stepped up and down has no level: leave it out of the calculated volume, and step it with
+<code>GroupVolumeUp</code> and <code>GroupVolumeDown</code>. If no player of the group has a level, don’t report <code>group_volume</code>, and answer
+<code>GroupVolume(level)</code> with <code>CommandError::BadRequest</code>.</p>
+<h2 id="playback-transfer"><a class="header" href="#playback-transfer">Playback transfer</a></h2>
+<p>A player with the feature <code>TransferPlayback</code> can take over the playback of another player, for example to continue
+listening in another room. Like the speaker groups, it is not part of a released Integration API yet.</p>
+<ul>
+<li><code>transfer_sources</code> are the players whose playback can be moved to this one now, as <code>GroupMember</code>: players with a
+playback of their own, not those that follow the leader of a group, and not this player. Update them when they change.</li>
+<li><code>TransferPlayback { source }</code> arrives at the player that takes over. <code>source</code> is the entity id of the player whose
+playback moves. <code>None</code> means a player that is playing, and the driver selects it; if there is none, answer
+<code>CommandError::BadRequest</code>.</li>
+<li>The source stops, and this player continues if the source was playing. If it follows the leader of a group, it leaves
+that group first.</li>
+</ul>
 <h2 id="the-play-position"><a class="header" href="#the-play-position">The play position</a></h2>
 <p>The position is a snapshot, valid at the time it was read. While the state is playing, the Remote counts on from it by
 itself, so don’t send it every second.</p>
