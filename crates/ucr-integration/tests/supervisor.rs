@@ -698,6 +698,62 @@ async fn a_function_that_panics_or_does_not_return_is_handled() {
     assert_eq!(next(&mut reports).await, "connected");
 }
 
+#[tokio::test]
+async fn a_function_that_panics_before_its_future_is_a_failed_attempt() {
+    let (driver, tv) = driver().await;
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    Supervisor::new(&tv)
+        .backoff(Duration::from_millis(10), Duration::from_millis(10))
+        .run(move |link| {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+            // Before the future, in the call of the function.
+            assert!(attempt > 0, "the first call panics");
+            let report = report.clone();
+            async move {
+                link.connected().await;
+                report.send("connected").unwrap();
+                link.released().await;
+                Ok(())
+            }
+        });
+    let mut remote = remote(&driver).await;
+    // The supervisor goes on with the next attempt.
+    assert_eq!(next(&mut reports).await, "connected");
+    assert_eq!(entity_state(&mut remote).await, "UNAVAILABLE");
+    assert_eq!(entity_state(&mut remote).await, "ON");
+}
+
+/// A device that a Remote uses is removed: the supervisor ends, and does not call the
+/// function again and again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_wanted_device_ends_the_supervisor() {
+    let (driver, tv) = driver().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let counted = calls.clone();
+    Supervisor::new(&tv).run(move |link| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let report = report.clone();
+        async move {
+            link.connected().await;
+            report.send("connected").unwrap();
+            link.released().await;
+            Ok(())
+        }
+    });
+    let mut wanted = tv.wanted();
+    let _remote = remote(&driver).await;
+    assert_eq!(next(&mut reports).await, "connected");
+    assert!(wanted.get());
+
+    tv.remove().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // The device was wanted when it was removed: the wait fails all the same.
+    assert!(wanted.wait_for(true).await.is_err());
+}
+
 /// Forwards a connection of a Remote to the driver. While `frozen` is true, what the Remote
 /// sends is held back, and then written in one piece: what a driver that was suspended with
 /// the Remote finds in its socket when it goes on.
