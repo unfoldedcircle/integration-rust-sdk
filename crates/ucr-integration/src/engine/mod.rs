@@ -22,7 +22,7 @@ use tracing::{debug, warn};
 #[cfg(feature = "artwork")]
 use uc_api::ws::WsMessage;
 
-use self::core::{ConnId, Core, Dispatch, Effect, Input, Instance, ListEntity};
+use self::core::{ConnId, Core, Dispatch, Effect, Input, Instance, ListEntity, Replaces};
 use crate::device::Use;
 use crate::discovery::Discovery;
 use crate::entity::worker::{ConnectWait, HeldJob, HoldTicket, Job};
@@ -79,13 +79,13 @@ pub(crate) enum Command {
         wanted: watch::Sender<Use>,
         reply: oneshot::Sender<Result<(), Error>>,
     },
-    /// The driver gives a list of entities for a device, in one step. With `replace` it is
-    /// the full list: the other entities of the device are removed. The reply has, for each
+    /// The driver gives a list of entities for a device, in one step. The entities of the
+    /// device that it replaces and that are not in it are removed. The reply has, for each
     /// entity of the list, the instance of the entity the device had already and kept.
     ApplyList {
         device: String,
         instance: Instance,
-        replace: bool,
+        replaces: Replaces,
         items: Vec<ListItem>,
         reply: oneshot::Sender<Result<Vec<Option<Instance>>, Error>>,
     },
@@ -441,7 +441,7 @@ pub(crate) async fn run(
             Command::ApplyList {
                 device,
                 instance,
-                replace,
+                replaces,
                 items,
                 reply,
             } => {
@@ -457,7 +457,7 @@ pub(crate) async fn run(
                         voice,
                     });
                 }
-                match core.apply_list(&device, instance, entities, replace) {
+                match core.apply_list(&device, instance, entities, replaces) {
                     Ok(applied) => {
                         // First what is gone: an id can be removed and added in one list.
                         for entity in &applied.removed {
