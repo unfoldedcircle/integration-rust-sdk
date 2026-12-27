@@ -865,11 +865,18 @@ async fn a_part_loads_a_hub_and_the_available_entities_wait_for_a_refresh() {
         [RefreshRequest::AvailableEntities]
     );
 
-    // An entity outside the ids of the part is an error.
-    let mut list = world.list(&hub, None).unwrap();
+    // An entity outside the ids of the part is taken, and removes nothing.
+    let mut list = world.list(&hub, Some(&["lamp.kitchen"])).unwrap();
     list.put(lamp("lamp.new", true), ignore).unwrap();
-    let error = list.replace(["lamp.kitchen".to_owned()]).await.unwrap_err();
-    assert!(matches!(error, Error::InvalidEntity(_)), "{error}");
+    list.replace(["lamp.kitchen".to_owned()]).await.unwrap();
+    subscribe(&mut remote, &["lamp.hall", "lamp.new"]).await;
+    let response = remote.request("get_entity_states", None).await.unwrap();
+    let expected = [
+        ("lamp.hall", "OFF"),
+        ("lamp.kitchen", "OFF"),
+        ("lamp.new", "ON"),
+    ];
+    assert_eq!(states(&response), BTreeMap::from(expected));
 }
 
 #[tokio::test]

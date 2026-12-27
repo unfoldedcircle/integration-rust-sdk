@@ -31,10 +31,11 @@ the answer, and `remotes()` has the subscription by then); changing what `apply`
 - **`Replaces { Nothing, These(ids), All }` replaces `replace: bool`** in `apply_list` and
   `Command::ApplyList`. The removal filter is "of the device, replaced, and not listed".
   Alternative: a second bool. Rejected: three states in two flags, one combination meaningless.
-- **The check that every listed id is one of `ids` runs in `EntityList::replace`,** before
-  anything is sent, so nothing is changed. The error is `Error::InvalidEntity`: the entity cannot
-  be used in this list. Alternative: a new error variant. Rejected: one more variant for a misuse
-  that the text names.
+- **A listed entity that is not one of `ids` is taken, with a warning.** `ids` only decides
+  what is removed: "in `ids` and not listed". Such an entity is added or changed as by `apply`,
+  which is what the driver meant; `EntityList::replace` logs the ids so that the driver's
+  inconsistency is seen. Alternative: `Error::InvalidEntity` and nothing changed (#253).
+  Rejected: it turns a harmless inconsistency into a failed load, and the hub stays unloaded.
 - **`Hub::part_once` beside `loaded_once`.** `loaded` is set by a part as by the full list (and
   not for a released connection). `Hub::lacks(what)` is true when the full list was never given,
   and for `EntityStates` also no part. `unloaded_reason(devices, what)` looks at the hubs that

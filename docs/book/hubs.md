@@ -208,7 +208,7 @@ list.replace(ids).await?;
 
 - An entity of the hub with one of the ids that is not in the list is removed: the hub does not have it anymore.
   The other entities of the hub stay as they are.
-- An entity in the list that is not one of the ids is an error, `Error::InvalidEntity`, and nothing is changed.
+- An entity in the list that is not one of the ids is taken as well, as by `apply`, and logged as a warning.
 - The ids can be empty, when no Remote uses an entity. The hub is loaded.
 - The hub is loaded until its connection ends, as after `replace_all`.
 

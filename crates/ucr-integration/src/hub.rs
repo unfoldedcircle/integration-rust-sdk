@@ -110,7 +110,7 @@ use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::engine::core::{Input, Instance, Replaces};
 use crate::engine::{Command, Executor, ListItem};
@@ -546,15 +546,25 @@ impl EntityList {
     ///   [`ErrorCode::EntitiesLoading`](crate::ErrorCode::EntitiesLoading). A command for an
     ///   entity the driver does not have is answered so as well, not as not found.
     ///
+    /// An entity of the list that is not one of `ids` is taken as well, as by
+    /// [`apply`](Self::apply), and logged as a warning: the driver read an entity it did not
+    /// name.
+    ///
     /// # Errors
     ///
-    /// [`Error::InvalidEntity`] if an entity of the list is not one of `ids`. Otherwise as
-    /// [`apply`](Self::apply). Nothing is changed then.
+    /// As [`apply`](Self::apply).
     pub async fn replace(self, ids: impl IntoIterator<Item = String>) -> Result<(), Error> {
         let ids: HashSet<String> = ids.into_iter().collect();
-        if let Some(id) = self.ids.iter().find(|id| !ids.contains(*id)) {
-            let problem = format!("`{id}` is in the list, but not one of the ids it replaces");
-            return Err(Error::InvalidEntity(problem));
+        let mut unnamed: Vec<&str> = self
+            .ids
+            .iter()
+            .filter(|id| !ids.contains(*id))
+            .map(String::as_str)
+            .collect();
+        if !unnamed.is_empty() {
+            unnamed.sort_unstable();
+            let hub = self.hub.id();
+            warn!(hub, entities = ?unnamed, "entities of the list are not among its ids: taken");
         }
         self.give(Replaces::These(ids)).await
     }

@@ -24,7 +24,7 @@ Two pieces are missing:
 - `EntityList::replace(ids)`: gives the list as the current state of the entities `ids`. The
   entities of the hub with one of the ids that are not in the list are removed, the other
   entities of the hub stay, and the hub is loaded until its connection ends. An entity of the
-  list that is not one of `ids` is `Error::InvalidEntity`, and nothing is changed. `ids` can be
+  list that is not one of `ids` is taken as well and logged as a warning. `ids` can be
   empty.
 - After a part, waiting `get_entity_states` are answered; waiting `get_available_entities` get a
   refresh with `RefreshRequest::AvailableEntities` first. The refresh wait still counts from the
