@@ -131,6 +131,7 @@ async fn load(hub: &HubHandle, home: &AcmeHome, handles: &Handles) -> Result<(),
 | `put_voice_assistant(entity, handler)` | puts a voice assistant with its `VoiceHandler` |
 | `len()`, `is_empty()` | how many entities the list has |
 | `apply()` | gives the list: adds and changes. The other entities of the hub stay |
+| `replace(ids)` | gives the list as the current state of the entities `ids`: adds, changes, and removes those of `ids` that are not in it. The hub is loaded for them, see [Only what the Remotes use](#only-what-the-remotes-use) |
 | `replace_all()` | gives the list as the full list: adds, changes, and removes the entities of the hub that are not in it. The hub is loaded |
 
 `put` checks the entity as `add_entity` does. It fails with `Error::InvalidEntity` for an empty id or a definition the
@@ -145,7 +146,7 @@ entity, leave it out, and go on. One odd device of 2000 should not cost the othe
 | has another definition: name, features, options | `entity_available` |
 | has attributes that differ | `entity_change` with those attributes, as an `update` |
 | is the same | nothing |
-| is not in a full list | `entity_removed` |
+| is not in a full list, or is not in a part and one of its ids | `entity_removed` |
 
 So the same list after each reconnect costs no message. The library takes a list in one step: a Remote sees all of
 its changes or none, and the list counts once toward what waits to be sent to a Remote, however long it is.
@@ -162,7 +163,7 @@ example, the handler holds the `AcmeHome`, which outlives each connection, and a
 
 **Handles.** `put` returns the handle of the entity, and it works once the list is given. For an entity the hub has
 already, it is one more handle of that entity: the handles of earlier lists stay valid. Until the list is given, an
-`update` through the new handle of such an entity is ignored, so report after `apply` or `replace_all`. As for every
+`update` through the new handle of such an entity is ignored, so report after the list is given. As for every
 entity, a handle is of no use after its entity was removed, also when a later list puts an entity with the same id
 again. So take the handles from each list, as the example does with its map.
 
@@ -186,8 +187,54 @@ if client.is_ready() {
 ```
 
 Use `apply` also for a device that appears while the driver is connected, and remove a single entity with
-`EntityHandle::remove`. Only `replace_all` tells the library that the hub is loaded: call it once the driver has the
-whole list, at each connection, also when the hub has no devices.
+`EntityHandle::remove`. `apply` never tells the library that the hub is loaded. `replace_all` does: call it once the
+driver has the whole list, at each connection, also when the hub has no devices.
+
+### Only what the Remotes use
+
+Reading the whole hub at each wake can cost a lot: hundreds of entities, while a Remote uses a few. A hub that can be
+asked for single entities can be read for those only. After a connect, the driver reads the entities the Remotes
+subscribed to, see [The connected Remotes](#the-connected-remotes), and gives them to `replace(ids)` with their ids:
+
+```rust
+let ids: Vec<String> = subscribed_ids(&handle.remotes().get());
+let mut list = hub.entity_list();
+for device in client.read(&ids).await? {
+    list.put(entity_of(&device), handler(&client))?;
+}
+// The hub is loaded for these entities. The other entities of the hub stay.
+list.replace(ids).await?;
+```
+
+- An entity of the hub with one of the ids that is not in the list is removed: the hub does not have it anymore.
+  The other entities of the hub stay as they are.
+- An entity in the list that is not one of the ids is an error, `Error::InvalidEntity`, and nothing is changed.
+- The ids can be empty, when no Remote uses an entity. The hub is loaded.
+- The hub is loaded until its connection ends, as after `replace_all`.
+
+The requests of a Remote that waited for the load:
+
+| Request | After `replace(ids)` | After `replace_all()` |
+| --- | --- | --- |
+| `get_entity_states` | answered | answered |
+| `get_available_entities` | a [refresh](#a-refresh-on-request) for `AvailableEntities` first, then answered | answered |
+
+So a driver that gives parts sets a refresh function that reads the whole list for `AvailableEntities` and gives it
+to `replace_all`. The refresh wait counts from the request, not from the refresh. A Remote that subscribes to more
+entities while the hub is loaded needs nothing more: the refresh for `EntityStates` runs before the answer, and
+`remotes()` has the new subscription by then.
+
+**Until the whole list was given once,** the library has a part of the hub only. As long as `replace_all` was never
+called for the hub since the driver started:
+
+- `get_available_entities` is not answered with the part. If the refresh fails, is missing, or takes longer than the
+  refresh wait, the answer is an error with status 503 and `ENTITIES_LOADING`, see [Error codes](#error-codes).
+- `get_entity_states` is answered with what the library has, also when that is no entity.
+- A command for an entity the driver does not have is answered with 503 and `ENTITIES_LOADING`, not 404: the entity
+  may be one that was not read yet.
+
+After the first `replace_all`, everything is as for a hub that gives the whole list, also over later connections that
+give a part only.
 
 ## What a Remote sees
 
@@ -195,7 +242,7 @@ A Remote asks for the entities and for their states on its own: `get_entity_stat
 right after it wakes up, `get_available_entities` when the user opens the list of entities or ends a setup. The
 library answers both from what it keeps. For a hub it knows whether that is current.
 
-A hub is *loaded* from `replace_all` until the connection it was read over ends:
+A hub is *loaded* from `replace_all`, or from `replace` for a part, until the connection it was read over ends:
 
 - the driver reports a connection other than `Connected`: the hub is not loaded anymore;
 - a hub with a supervisor stops being wanted: the hub is not loaded anymore, also when a Remote wants it again before
@@ -262,7 +309,10 @@ The library names the reason it knows:
 
 - **No entities, and a hub that was never loaded** (`get_available_entities`, `get_entity_states`):
   `ENTITIES_LOADING` while such a hub connects or is read; else `DEVICE_UNAUTHORIZED` or `DEVICE_UNREACHABLE` if the
-  driver reported the hub so, also while it tries again; else `SERVICE_UNAVAILABLE`.
+  driver reported the hub so, also while it tries again; else `SERVICE_UNAVAILABLE`. A hub that was given a part only
+  counts as never loaded here, except for `get_entity_states`.
+- **`get_available_entities` while a hub was given a part only**, see
+  [Only what the Remotes use](#only-what-the-remotes-use): the same codes, also when the driver has entities.
 - **A command or a browse request for an entity the driver does not have, while a hub was never loaded:** the same
   code with 503, in place of 404. Right after the start of the driver, the entity of a pressed button is not "not
   found", it is not loaded yet.
@@ -306,7 +356,7 @@ nothing to read. The enum is `non_exhaustive`, so compare or match with `_`.
 - An error or a panic is logged, and the Remote gets the entities the library has. A `RefreshError` is a text for the
   log.
 - The function is not called for a hub that is not loaded. The driver is connecting or reading the list anyway, and
-  the library waits for that.
+  the library waits for that. After a part, `get_available_entities` that waited for the load gets a refresh.
 - A refresh is ended when the hub stops being loaded or is removed.
 
 Most hubs need no refresh function: a hub that pushes every change keeps its entities current.

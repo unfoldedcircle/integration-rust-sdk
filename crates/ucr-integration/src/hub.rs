@@ -13,7 +13,8 @@
 //!   [`EntityList::replace_all`] until the connection to the hub ends. While a Remote uses a
 //!   hub that is not loaded, its requests for the entities and for their states wait for the
 //!   load, at most the [refresh wait](crate::IntegrationBuilder::refresh_wait). The driver
-//!   writes nothing for those requests.
+//!   writes nothing for those requests. A hub that can be asked for single entities can be
+//!   loaded with the entities the Remotes use only, see [`EntityList::replace`].
 //!
 //! ```no_run
 //! use ucr_integration::entity::{CommandError, EntityHandle, Light, LightCommand, LightState};
@@ -111,7 +112,7 @@ use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::error;
 
-use crate::engine::core::{Input, Instance};
+use crate::engine::core::{Input, Instance, Replaces};
 use crate::engine::{Command, Executor, ListItem};
 use crate::entity::worker::{Lane, Registered, Registration};
 use crate::entity::{
@@ -302,7 +303,7 @@ impl HubHandle {
     }
 
     /// Starts a list of entities for the hub. Nothing changes until the list is given with
-    /// [`EntityList::apply`] or [`EntityList::replace_all`].
+    /// [`EntityList::apply`], [`EntityList::replace`] or [`EntityList::replace_all`].
     pub fn entity_list(&self) -> EntityList {
         EntityList {
             hub: self.clone(),
@@ -374,6 +375,9 @@ impl Drop for Unsent {
 ///
 /// - [`apply`](Self::apply) adds the entities the hub does not have, and changes the ones
 ///   that differ. The other entities of the hub stay.
+/// - [`replace`](Self::replace) also removes the entities of the hub with the ids it is given
+///   that are not in the list, and tells the library that the hub is loaded for them. Use it
+///   for the entities the Remotes use, for a hub that can be asked for single entities.
 /// - [`replace_all`](Self::replace_all) also removes the entities of the hub that are not in
 ///   the list, and tells the library that the hub is loaded. Use it for the full list of the
 ///   hub, at each connection.
@@ -520,7 +524,39 @@ impl EntityList {
     /// when a hub with the same id was added since. Nothing is changed then.
     /// [`Error::Stopped`] if the driver is not running anymore.
     pub async fn apply(self) -> Result<(), Error> {
-        self.give(false).await
+        self.give(Replaces::Nothing).await
+    }
+
+    /// Gives the list as the current state of the entities `ids`: as [`apply`](Self::apply),
+    /// and the entities of the hub with one of the ids that are not in the list are removed.
+    /// The other entities of the hub stay. The hub is loaded for these entities from now on,
+    /// until its connection ends.
+    ///
+    /// It is for a hub that can be asked for single entities: after a connect, read only the
+    /// entities the Remotes [subscribed to](crate::IntegrationHandle::remotes), and give them
+    /// with those ids. `ids` can be empty when no Remote uses an entity.
+    ///
+    /// - Requests of a Remote for the entity states that waited for the load are answered.
+    /// - Requests for the available entities that waited get a [`Refresh`] with
+    ///   [`RefreshRequest::AvailableEntities`] first: the driver reads the full list there and
+    ///   gives it to [`replace_all`](Self::replace_all). The
+    ///   [refresh wait](crate::IntegrationBuilder::refresh_wait) still counts from the request.
+    /// - Until the full list was given once, the available entities are not answered with the
+    ///   part: if the refresh fails, is missing or takes too long, the answer is an error with
+    ///   [`ErrorCode::EntitiesLoading`](crate::ErrorCode::EntitiesLoading). A command for an
+    ///   entity the driver does not have is answered so as well, not as not found.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidEntity`] if an entity of the list is not one of `ids`. Otherwise as
+    /// [`apply`](Self::apply). Nothing is changed then.
+    pub async fn replace(self, ids: impl IntoIterator<Item = String>) -> Result<(), Error> {
+        let ids: HashSet<String> = ids.into_iter().collect();
+        if let Some(id) = self.ids.iter().find(|id| !ids.contains(*id)) {
+            let problem = format!("`{id}` is in the list, but not one of the ids it replaces");
+            return Err(Error::InvalidEntity(problem));
+        }
+        self.give(Replaces::These(ids)).await
     }
 
     /// Gives the list as the full list of the hub: as [`apply`](Self::apply), and the
@@ -535,7 +571,7 @@ impl EntityList {
     ///
     /// As [`apply`](Self::apply).
     pub async fn replace_all(self) -> Result<(), Error> {
-        self.give(true).await
+        self.give(Replaces::All).await
     }
 
     /// Checks an entity as adding it does, and that the list does not have its id yet.
@@ -571,7 +607,7 @@ impl EntityList {
         });
     }
 
-    async fn give(self, replace: bool) -> Result<(), Error> {
+    async fn give(self, replaces: Replaces) -> Result<(), Error> {
         let device = &self.hub.device;
         let Some((id, instance)) = device.device()? else {
             return Err(Error::UnknownDevice(device.id().to_owned()));
@@ -608,7 +644,7 @@ impl EntityList {
         let list = Command::ApplyList {
             device: id,
             instance,
-            replace,
+            replaces,
             items,
             reply,
         };

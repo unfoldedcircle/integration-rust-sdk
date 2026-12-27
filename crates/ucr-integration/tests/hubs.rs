@@ -14,7 +14,7 @@ use tokio::sync::{Notify, mpsc};
 use ucr_integration::entity::{
     CommandError, EntityHandle, Sensor, Switch, SwitchCommand, SwitchState,
 };
-use ucr_integration::hub::{HubHandle, RefreshError, RefreshRequest};
+use ucr_integration::hub::{EntityList, HubHandle, RefreshError, RefreshRequest};
 use ucr_integration::supervisor::{ConnectError, Link, Supervisor};
 use ucr_integration::{DeviceConnection, Error, ErrorCode, Subscribed};
 use ucr_integration_testing::TestRemote;
@@ -72,8 +72,22 @@ impl World {
 
     /// The full list of the hub, as the driver gives it at each connection.
     async fn load(&self, hub: &HubHandle) -> Result<(), Error> {
+        self.list(hub, None)?.replace_all().await
+    }
+
+    /// The lamps `ids` only, as a driver that reads what the Remotes use gives them.
+    async fn load_part(&self, hub: &HubHandle, ids: &[&str]) -> Result<(), Error> {
+        let list = self.list(hub, Some(ids))?;
+        list.replace(ids.iter().map(|id| (*id).to_owned())).await
+    }
+
+    /// A list of the lamps, or of those with the ids `only`.
+    fn list(&self, hub: &HubHandle, only: Option<&[&str]>) -> Result<EntityList, Error> {
         let lamps = self.lamps.lock().unwrap().clone();
         let mut list = hub.entity_list();
+        let lamps = lamps
+            .into_iter()
+            .filter(|(id, _)| only.is_none_or(|ids| ids.contains(&id.as_str())));
         for (id, on) in lamps {
             let state = if on {
                 SwitchState::On
@@ -87,7 +101,7 @@ impl World {
                 async { Ok::<(), CommandError>(()) }
             })?;
         }
-        list.replace_all().await
+        Ok(list)
     }
 }
 
@@ -792,6 +806,70 @@ async fn a_refresh_brings_a_loaded_hub_up_to_date_before_the_answer() {
             RefreshRequest::EntityStates
         ]
     );
+}
+
+#[tokio::test]
+async fn a_part_loads_a_hub_and_the_available_entities_wait_for_a_refresh() {
+    let world = World::new(&["lamp.hall", "lamp.kitchen"]);
+    let driver = Driver::start().await;
+    let hub = driver.handle.add_hub("home").await.unwrap();
+    let asked_for = Arc::new(Mutex::new(Vec::new()));
+    let (of, read, kinds) = (hub.clone(), world.clone(), asked_for.clone());
+    hub.set_refresh(move |what: RefreshRequest| {
+        let (hub, world, kinds) = (of.clone(), read.clone(), kinds.clone());
+        async move {
+            kinds.lock().unwrap().push(what);
+            if what != RefreshRequest::AvailableEntities {
+                return Ok(());
+            }
+            let loaded = world.load(&hub).await;
+            loaded.map_err(|error| RefreshError::new(error.to_string()))
+        }
+    })
+    .await
+    .unwrap();
+    // The part is given once the requests of the Remote wait for it.
+    let gate = Arc::new(Notify::new());
+    let (of, read, open) = (hub.clone(), world.clone(), gate.clone());
+    Supervisor::new(hub.device()).run(move |link: Link| {
+        let (hub, world, gate) = (of.clone(), read.clone(), open.clone());
+        async move {
+            link.connected().await;
+            gate.notified().await;
+            // Only the lamp the Remote uses.
+            world.load_part(&hub, &["lamp.kitchen"]).await.unwrap();
+            link.released().await;
+            Ok(())
+        }
+    });
+
+    let mut remote = TestRemote::connect(driver.addr).await.unwrap();
+    subscribe(&mut remote, &["lamp.kitchen"]).await;
+    let available = remote
+        .send_request("get_available_entities", None)
+        .await
+        .unwrap();
+    let entity_states = remote
+        .send_request("get_entity_states", None)
+        .await
+        .unwrap();
+    settle(&mut remote).await;
+    gate.notify_one();
+
+    let response = remote.expect_response(entity_states).await.unwrap();
+    assert_eq!(states(&response), BTreeMap::from([("lamp.kitchen", "OFF")]));
+    let response = remote.expect_response(available).await.unwrap();
+    assert_eq!(ids(&response), ["lamp.hall", "lamp.kitchen"]);
+    assert_eq!(
+        asked_for.lock().unwrap().clone(),
+        [RefreshRequest::AvailableEntities]
+    );
+
+    // An entity outside the ids of the part is an error.
+    let mut list = world.list(&hub, None).unwrap();
+    list.put(lamp("lamp.new", true), ignore).unwrap();
+    let error = list.replace(["lamp.kitchen".to_owned()]).await.unwrap_err();
+    assert!(matches!(error, Error::InvalidEntity(_)), "{error}");
 }
 
 #[tokio::test]

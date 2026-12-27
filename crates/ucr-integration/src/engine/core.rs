@@ -507,6 +507,18 @@ pub(crate) struct ListEntity {
     pub(crate) voice: bool,
 }
 
+/// Which entities of its device a list replaces: those of the device that are not in the list
+/// are removed.
+#[derive(Debug)]
+pub(crate) enum Replaces {
+    /// None: the list adds and changes entities only.
+    Nothing,
+    /// Those with these ids. A hub is loaded for them.
+    These(HashSet<String>),
+    /// All: the list is the full list. A hub is loaded.
+    All,
+}
+
 /// What became of a list.
 #[derive(Debug)]
 pub(crate) struct Applied {
@@ -546,11 +558,13 @@ struct DeviceRecord {
 /// A device whose entities are known only after the driver connected to it.
 #[derive(Debug, Default)]
 struct Hub {
-    /// Whether the registry has the full list of the hub, given over a connection that still
-    /// lasts.
+    /// Whether the registry has the full list of the hub, or the part a Remote uses, given over
+    /// a connection that still lasts.
     loaded: bool,
-    /// Whether the hub was loaded since the driver started.
+    /// Whether the full list of the hub was given since the driver started.
     loaded_once: bool,
+    /// Whether a part of the list was given since the driver started.
+    part_once: bool,
     /// Whether the driver set a refresh function.
     refreshes: bool,
     /// The refresh that runs, with its number.
@@ -563,6 +577,18 @@ impl Hub {
     /// Whether a refresh for the kind of request runs or waits to run.
     fn refreshes_for(&self, what: RefreshRequest) -> bool {
         self.refreshing.is_some_and(|(running, _)| running == what) || self.queued.contains(&what)
+    }
+
+    /// Whether the registry may lack entities of the hub that a request of the kind `what`
+    /// needs: the full list was never given, and for the entity states also no part.
+    fn lacks(&self, what: RefreshRequest) -> bool {
+        let part = what == RefreshRequest::EntityStates && self.part_once;
+        !self.loaded_once && !part
+    }
+
+    /// Whether only a part of the list of the hub was ever given.
+    fn partial(&self) -> bool {
+        self.part_once && !self.loaded_once
     }
 }
 
@@ -624,17 +650,23 @@ impl Asked {
     }
 }
 
-/// The reason an error names while a hub was never loaded: the first that applies of
-/// loading, refused, unreachable, and else not available. `None` if every hub was loaded once.
-fn unloaded_reason(devices: &BTreeMap<String, DeviceRecord>) -> Option<ErrorCode> {
+/// The reason an error names while the registry may lack entities of a hub that a request of
+/// the kind `what` needs, see [`Hub::lacks`]: the first that applies of loading, refused,
+/// unreachable, and else not available. A hub loaded with a part of its list is loading as long
+/// as a Remote uses it. `None` if no hub lacks entities.
+fn unloaded_reason(
+    devices: &BTreeMap<String, DeviceRecord>,
+    what: RefreshRequest,
+) -> Option<ErrorCode> {
     let mut never = devices
         .values()
-        .filter(|device| device.hub.as_ref().is_some_and(|hub| !hub.loaded_once))
+        .filter(|device| device.hub.as_ref().is_some_and(|hub| hub.lacks(what)))
         .peekable();
     never.peek()?;
     let never: Vec<&DeviceRecord> = never.collect();
     let reported = |failure| never.iter().any(|device| device.failure == Some(failure));
-    Some(if never.iter().any(|device| device.loading()) {
+    let loading = |device: &&DeviceRecord| device.wanted && device.failure.is_none();
+    Some(if never.iter().any(loading) {
         ErrorCode::EntitiesLoading
     } else if reported(DeviceConnection::Unauthorized) {
         ErrorCode::DeviceUnauthorized
@@ -946,14 +978,15 @@ impl Core {
 
     /// Takes a list of entities for a device in one step: adds the ones the device does not
     /// have, and compares the others with what it has. A changed definition is replaced, and
-    /// the attributes are taken as an update. With `replace`, the entities of the device that
-    /// are not in the list are removed first. Nothing is changed if the list cannot be taken.
+    /// the attributes are taken as an update. The entities of the device that the list
+    /// [replaces](Replaces) and that are not in it are removed first. Nothing is changed if the
+    /// list cannot be taken.
     pub(crate) fn apply_list(
         &mut self,
         device: &str,
         instance: Instance,
         entities: Vec<ListEntity>,
-        replace: bool,
+        replaces: Replaces,
     ) -> Result<Applied, Error> {
         if !self.has_device(device, instance) {
             return Err(Error::UnknownDevice(device.to_owned()));
@@ -967,13 +1000,18 @@ impl Core {
         }
         let mut effects = Vec::new();
         let mut removed = Vec::new();
-        if replace {
+        let replaced = |id: &str| match &replaces {
+            Replaces::Nothing => false,
+            Replaces::These(ids) => ids.contains(id),
+            Replaces::All => true,
+        };
+        if !matches!(replaces, Replaces::Nothing) {
             let listed: HashSet<&str> = entities.iter().map(|e| e.def.entity_id.as_str()).collect();
             let of_device = self.devices.get(device).map(|d| d.entities.iter());
             let gone: Vec<String> = of_device
                 .into_iter()
                 .flatten()
-                .filter(|id| !listed.contains(id.as_str()))
+                .filter(|id| replaced(id) && !listed.contains(id.as_str()))
                 .cloned()
                 .collect();
             for id in gone {
@@ -1019,19 +1057,34 @@ impl Core {
             added,
             changed,
             removed = removed.len(),
-            replace,
+            ?replaces,
             "entity list taken"
         );
-        // The full list, read over a connection that still lasts: the hub is loaded. A list of
-        // a connection that was released is taken, but the next connection has to load.
-        if replace
+        // The full list or a part, read over a connection that still lasts: the hub is loaded.
+        // A list of a connection that was released is taken, but the next connection has to
+        // load.
+        let part = matches!(replaces, Replaces::These(_));
+        if !matches!(replaces, Replaces::Nothing)
             && let Some(record) = self.devices.get_mut(device)
             && let Some(hub) = &mut record.hub
         {
-            hub.loaded_once = true;
+            if part {
+                hub.part_once = true;
+            } else {
+                hub.loaded_once = true;
+            }
             hub.loaded = !record.released;
         }
         self.refresh_wanted(&mut effects);
+        // A part lacks the entities no Remote uses: the available entities that waited for the
+        // load wait for a refresh too.
+        let available = |waiting: &WaitingAnswer| matches!(waiting.asked, Asked::Available(_));
+        if part && self.answers.iter().any(available) {
+            let what = RefreshRequest::AvailableEntities;
+            if let Some(record) = self.devices.get_mut(device) {
+                start_refresh(&mut self.last_refresh, device, record, what, &mut effects);
+            }
+        }
         self.answer_waiting(&mut effects);
         Ok(Applied {
             kept,
@@ -2570,8 +2623,16 @@ impl Core {
 
     /// Answers a request about entities from the registry as it is now. While a hub was never
     /// loaded and there is no entity at all, the answer is an error that names the reason: an
-    /// empty list would say that the hub has no devices.
+    /// empty list would say that the hub has no devices. The available entities are such an
+    /// error also while only a part of the list of a hub was ever given: the list would lack
+    /// the other entities of the hub.
     fn answer(&mut self, conn: ConnId, id: u32, asked: &Asked, effects: &mut Vec<Effect>) {
+        let what = asked.what();
+        let partial = what == RefreshRequest::AvailableEntities
+            && self
+                .devices
+                .values()
+                .any(|device| device.hub.as_ref().is_some_and(Hub::partial));
         let Some(session) = self.sessions.get_mut(&conn) else {
             return;
         };
@@ -2581,11 +2642,11 @@ impl Core {
             session.missed_changes.clear();
             session.read_states = true;
         }
-        if self.entities.is_empty()
-            && let Some(code) = unloaded_reason(&self.devices)
+        if (self.entities.is_empty() || partial)
+            && let Some(code) = unloaded_reason(&self.devices, what)
         {
             // Not louder: a Remote asks again every 30 seconds while this lasts.
-            debug!(conn, req_id = id, %code, "no entities yet: a hub was never loaded");
+            debug!(conn, req_id = id, %code, "entities missing: a hub was never loaded");
             return send(outgoing::error(id, code, unloaded_text(code)));
         }
         match asked {
@@ -2650,28 +2711,7 @@ impl Core {
     /// a refresh function: one at a time per hub, and each kind waits at most once.
     fn start_refreshes(&mut self, what: RefreshRequest, effects: &mut Vec<Effect>) {
         for (id, device) in &mut self.devices {
-            let wanted = device.wanted;
-            let Some(hub) = device
-                .hub
-                .as_mut()
-                .filter(|hub| hub.refreshes && hub.loaded)
-            else {
-                continue;
-            };
-            if !wanted || hub.refreshes_for(what) {
-                continue;
-            }
-            if hub.refreshing.is_some() {
-                hub.queued.push(what);
-                continue;
-            }
-            self.last_refresh += 1;
-            hub.refreshing = Some((what, self.last_refresh));
-            effects.push(Effect::Refresh {
-                device: id.clone(),
-                what,
-                run: self.last_refresh,
-            });
+            start_refresh(&mut self.last_refresh, id, device, what, effects);
         }
     }
 
@@ -2742,6 +2782,40 @@ impl Core {
     }
 }
 
+/// Asks for a refresh of the kind `what` of the device `id`, if it is a hub that a Remote uses,
+/// that is loaded and whose driver set a refresh function: after the one that runs, and each
+/// kind at most once. `last_refresh` is the number of the last run.
+fn start_refresh(
+    last_refresh: &mut u64,
+    id: &str,
+    device: &mut DeviceRecord,
+    what: RefreshRequest,
+    effects: &mut Vec<Effect>,
+) {
+    let wanted = device.wanted;
+    let Some(hub) = device
+        .hub
+        .as_mut()
+        .filter(|hub| hub.refreshes && hub.loaded)
+    else {
+        return;
+    };
+    if !wanted || hub.refreshes_for(what) {
+        return;
+    }
+    if hub.refreshing.is_some() {
+        hub.queued.push(what);
+        return;
+    }
+    *last_refresh += 1;
+    hub.refreshing = Some((what, *last_refresh));
+    effects.push(Effect::Refresh {
+        device: id.to_owned(),
+        what,
+        run: *last_refresh,
+    });
+}
+
 /// Whether a hub is pending for a request about entities: it is loading, or a refresh for the
 /// kind of the request runs or waits to run.
 fn hub_pending(devices: &BTreeMap<String, DeviceRecord>, what: RefreshRequest) -> bool {
@@ -2751,10 +2825,11 @@ fn hub_pending(devices: &BTreeMap<String, DeviceRecord>, what: RefreshRequest) -
     })
 }
 
-/// The answer to a request for an entity the driver does not have. While a hub was never
-/// loaded, the entity may be one of its entities: not available yet, instead of not found.
+/// The answer to a request for an entity the driver does not have. While the full list of a
+/// hub was never given, the entity may be one of its entities: not available yet, instead of
+/// not found.
 fn unknown_entity(devices: &BTreeMap<String, DeviceRecord>, req_id: u32) -> WsMessage {
-    match unloaded_reason(devices) {
+    match unloaded_reason(devices, RefreshRequest::AvailableEntities) {
         Some(code) => outgoing::error(req_id, code, unloaded_text(code)),
         None => outgoing::error(req_id, ErrorCode::NotFound, "unknown entity"),
     }
@@ -6305,11 +6380,19 @@ mod tests {
         }
 
         fn apply(core: &mut Core, entities: Vec<ListEntity>) -> Applied {
-            core.apply_list("home", T, entities, false).unwrap()
+            core.apply_list("home", T, entities, Replaces::Nothing)
+                .unwrap()
         }
 
         fn replace_all(core: &mut Core, entities: Vec<ListEntity>) -> Applied {
-            core.apply_list("home", T, entities, true).unwrap()
+            core.apply_list("home", T, entities, Replaces::All).unwrap()
+        }
+
+        /// Gives `entities` as the part of the list of `home` with the ids `ids`.
+        fn part(core: &mut Core, ids: &[&str], entities: Vec<ListEntity>) -> Applied {
+            let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+            core.apply_list("home", T, entities, Replaces::These(ids))
+                .unwrap()
         }
 
         fn ask(core: &mut Core, conn: ConnId, id: u32, msg: &str) -> Vec<Effect> {
@@ -6516,7 +6599,7 @@ mod tests {
                     item(switch("new", SwitchState::On), 12),
                     item(switch(taken, SwitchState::Off), 13),
                 ];
-                let error = core.apply_list("home", T, list, true).unwrap_err();
+                let error = core.apply_list("home", T, list, Replaces::All).unwrap_err();
                 assert!(matches!(error, Error::DuplicateEntity(id) if id == taken));
             }
             let effects = ask(&mut core, 1, 9, "get_available_entities");
@@ -6525,10 +6608,12 @@ mod tests {
 
             // The handle of a hub that was removed, also when one was added since.
             let error = core
-                .apply_list("home", Instance(5), Vec::new(), true)
+                .apply_list("home", Instance(5), Vec::new(), Replaces::All)
                 .unwrap_err();
             assert!(matches!(error, Error::UnknownDevice(id) if id == "home"));
-            let error = core.apply_list("gone", T, Vec::new(), true).unwrap_err();
+            let error = core
+                .apply_list("gone", T, Vec::new(), Replaces::All)
+                .unwrap_err();
             assert!(matches!(error, Error::UnknownDevice(id) if id == "gone"));
         }
 
@@ -6826,7 +6911,7 @@ mod tests {
                 [timer(1, 8)]
             );
             let list = vec![item(switch("g", SwitchState::On), 12)];
-            let applied = core.apply_list("garden", T, list, true).unwrap();
+            let applied = core.apply_list("garden", T, list, Replaces::All).unwrap();
             let answers: Vec<Value> = summary(&applied.effects)
                 .into_iter()
                 .filter(|s| s["msg"] == "available_entities")
@@ -6931,6 +7016,168 @@ mod tests {
             replace_all(&mut core, Vec::new());
             let effects = core.handle(request(1, 10, "entity_command", command));
             assert_eq!(error(&effects), (json!(404), json!("NOT_FOUND")));
+        }
+
+        #[test]
+        fn a_part_replaces_the_entities_of_its_ids_and_loads_the_hub() {
+            let mut core = core_with_hub();
+            core.add_device("tv".into(), T).unwrap();
+            add_to(&mut core, "tv", switch("power", SwitchState::On));
+            let list = ["a", "b", "c"].map(|id| item(switch(id, SwitchState::On), 11));
+            replace_all(&mut core, list.into());
+            connection(&mut core, "home", Connecting);
+            assert!(waits(&mut core));
+
+            // `power` is not an entity of the hub: it stays, as `c`, which is not in the ids.
+            let list = vec![item(switch("a", SwitchState::Off), 12)];
+            let applied = part(&mut core, &["a", "b", "power"], list);
+            assert_eq!(applied.removed, ["b"]);
+            assert_eq!(applied.kept, [Some(Instance(11))]);
+            assert!(!waits(&mut core));
+            let effects = ask(&mut core, 1, 9, "get_available_entities");
+            assert_eq!(ids(&effects), ["a", "c", "power"]);
+
+            // A part without ids loads the hub too, and the end of the connection unloads it.
+            connection(&mut core, "home", Connecting);
+            assert!(waits(&mut core));
+            assert!(part(&mut core, &[], Vec::new()).removed.is_empty());
+            assert!(!waits(&mut core));
+            connection(&mut core, "home", Connecting);
+            assert!(waits(&mut core));
+        }
+
+        #[test]
+        fn the_available_entities_that_waited_for_a_part_wait_for_a_refresh() {
+            let mut core = core_with_hub();
+            core.handle(Input::SetRefresh {
+                device: "home".into(),
+                instance: T,
+            });
+            let refresh =
+                |what: &str, run: u64| json!({ "refresh": "home", "what": what, "run": run });
+            let finished = |core: &mut Core, run: u64, result| {
+                core.handle(Input::RefreshFinished {
+                    device: "home".into(),
+                    run,
+                    result,
+                })
+            };
+            let both = || {
+                let lamps = ["a", "b"].map(|id| item(switch(id, SwitchState::On), 11));
+                Vec::from(lamps)
+            };
+            subscribe(&mut core, 1, &["a"]);
+            assert_eq!(
+                summary(&ask(&mut core, 1, 7, "get_available_entities")),
+                [timer(1, 7)]
+            );
+            assert_eq!(
+                summary(&ask(&mut core, 1, 8, "get_entity_states")),
+                [timer(1, 8)]
+            );
+
+            // The entity states are answered; the available entities wait for a refresh.
+            let applied = part(
+                &mut core,
+                &["a"],
+                vec![item(switch("a", SwitchState::On), 11)],
+            );
+            let sent = summary(&applied.effects);
+            assert_eq!(
+                sent[sent.len() - 2..],
+                [
+                    refresh("AvailableEntities", 1),
+                    json!({ "to": 1, "msg": "entity_states", "req_id": 8, "code": 200 })
+                ]
+            );
+            assert_eq!(ids(&applied.effects[applied.effects.len() - 1..]), ["a"]);
+            // Until the full list was given once, the limit brings an error, not the part.
+            assert_eq!(
+                summary(&ask(&mut core, 1, 9, "get_available_entities")),
+                [timer(1, 9)]
+            );
+            assert_eq!(
+                error(&timeout(&mut core, 1, 9)),
+                unavailable("ENTITIES_LOADING")
+            );
+            // The refresh gives the full list.
+            replace_all(&mut core, both());
+            assert_eq!(ids(&finished(&mut core, 1, Ok(()))), ["a", "b"]);
+
+            // After a full list: the answers that waited need no refresh.
+            connection(&mut core, "home", Connecting);
+            assert_eq!(
+                summary(&ask(&mut core, 1, 10, "get_available_entities")),
+                [timer(1, 10)]
+            );
+            let applied = replace_all(&mut core, both());
+            assert_eq!(
+                summary(&applied.effects),
+                [json!({ "to": 1, "msg": "available_entities", "req_id": 10, "code": 200 })]
+            );
+
+            // A later part: the refresh runs, and the answer has the entities the driver has,
+            // also when the refresh fails.
+            connection(&mut core, "home", Connecting);
+            assert_eq!(
+                summary(&ask(&mut core, 1, 11, "get_available_entities")),
+                [timer(1, 11)]
+            );
+            let applied = part(
+                &mut core,
+                &["a"],
+                vec![item(switch("a", SwitchState::On), 11)],
+            );
+            assert_eq!(summary(&applied.effects), [refresh("AvailableEntities", 2)]);
+            let effects = finished(&mut core, 2, Err(RefreshError::new("no answer")));
+            assert_eq!(ids(&effects), ["a", "b"]);
+        }
+
+        #[test]
+        fn a_part_is_not_the_available_entities_until_the_full_list_was_given_once() {
+            let mut core = core_with_hub();
+            subscribe(&mut core, 1, &["a"]);
+            part(
+                &mut core,
+                &["a"],
+                vec![item(switch("a", SwitchState::On), 11)],
+            );
+            // The entity states are those of the part; without a refresh, the available
+            // entities are an error at once.
+            assert_eq!(ids(&ask(&mut core, 1, 7, "get_entity_states")), ["a"]);
+            let effects = ask(&mut core, 1, 8, "get_available_entities");
+            assert_eq!(error(&effects), unavailable("ENTITIES_LOADING"));
+            // An entity the driver does not have may be one that was not read yet.
+            let command = Some(json!({ "entity_id": "light.kitchen", "cmd_id": "on" }));
+            let effects = core.handle(request(1, 9, "entity_command", command.clone()));
+            assert_eq!(error(&effects), unavailable("ENTITIES_LOADING"));
+            // A reported failure names itself.
+            connection(&mut core, "home", Unreachable);
+            let effects = ask(&mut core, 1, 10, "get_available_entities");
+            assert_eq!(error(&effects), unavailable("DEVICE_UNREACHABLE"));
+
+            // After the first full list, as before, also when a later connection gives a part.
+            connection(&mut core, "home", Connected);
+            let lamps = ["a", "b"].map(|id| item(switch(id, SwitchState::On), 11));
+            replace_all(&mut core, lamps.into());
+            connection(&mut core, "home", Connecting);
+            connection(&mut core, "home", Connected);
+            part(
+                &mut core,
+                &["a"],
+                vec![item(switch("a", SwitchState::On), 11)],
+            );
+            let effects = ask(&mut core, 1, 11, "get_available_entities");
+            assert_eq!(ids(&effects), ["a", "b"]);
+            let effects = core.handle(request(1, 12, "entity_command", command));
+            assert_eq!(error(&effects), (json!(404), json!("NOT_FOUND")));
+
+            // An empty part has no entity states, and no error for them.
+            let mut core = core_with_hub();
+            part(&mut core, &[], Vec::new());
+            assert!(ids(&ask(&mut core, 1, 13, "get_entity_states")).is_empty());
+            let effects = ask(&mut core, 1, 14, "get_available_entities");
+            assert_eq!(error(&effects), unavailable("ENTITIES_LOADING"));
         }
 
         #[test]
@@ -7695,7 +7942,8 @@ mod tests {
                                     voice: false,
                                 })
                             });
-                            core.apply_list("home", T, list.collect(), *replace).unwrap().effects
+                            let replaces = if *replace { Replaces::All } else { Replaces::Nothing };
+                            core.apply_list("home", T, list.collect(), replaces).unwrap().effects
                         }
                         HubStep::Connection(connection) => core.handle(Input::SetConnection {
                             device: "home".into(),

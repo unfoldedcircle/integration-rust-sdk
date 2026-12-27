@@ -28,6 +28,11 @@ _Changes in the next release_
   `replace_all()` also removes the entities of the hub that are not in the list. An entity that is the same sends
   nothing, and a list counts once toward what waits to be sent to a Remote, however long it is. An entity the hub has
   already keeps its handler, and the handle the list returns is one more handle of it (#230).
+- `EntityList::replace(ids)` gives a list as the current state of the entities `ids`: those of the hub with one of the
+  ids that are not in the list are removed, the other entities of the hub stay, and the hub is loaded. A driver can read
+  only the entities the Remotes use after a wake. The entity states that waited are answered; the available entities
+  that waited get a refresh for `AvailableEntities` first. Until the full list was given once, the available entities
+  and a command for an unknown entity are answered with 503 and `ENTITIES_LOADING`, not with the part or 404 (#253).
 - An answer about entities waits for a hub that is loading. The library knows whether a hub is loaded: from
   `replace_all` until the driver reports a connection other than `Connected`, or until a hub with a supervisor stops
   being wanted. While a Remote uses a hub that is not loaded, `get_available_entities` and `get_entity_states` are
