@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f5a7756f.js";
+            window.path_to_searchindex_js = "searchindex-71fc6225.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -1424,6 +1424,7 @@ example <code>hub</code>, shortened:</p>
 <tr><td><code>put_voice_assistant(entity, handler)</code></td><td>puts a voice assistant with its <code>VoiceHandler</code></td></tr>
 <tr><td><code>len()</code>, <code>is_empty()</code></td><td>how many entities the list has</td></tr>
 <tr><td><code>apply()</code></td><td>gives the list: adds and changes. The other entities of the hub stay</td></tr>
+<tr><td><code>replace(ids)</code></td><td>gives the list as the current state of the entities <code>ids</code>: adds, changes, and removes those of <code>ids</code> that are not in it. The hub is loaded for them, see <a href="#only-what-the-remotes-use">Only what the Remotes use</a></td></tr>
 <tr><td><code>replace_all()</code></td><td>gives the list as the full list: adds, changes, and removes the entities of the hub that are not in it. The hub is loaded</td></tr>
 </tbody>
 </table>
@@ -1442,7 +1443,7 @@ entity, leave it out, and go on. One odd device of 2000 should not cost the othe
 <tr><td>has another definition: name, features, options</td><td><code>entity_available</code></td></tr>
 <tr><td>has attributes that differ</td><td><code>entity_change</code> with those attributes, as an <code>update</code></td></tr>
 <tr><td>is the same</td><td>nothing</td></tr>
-<tr><td>is not in a full list</td><td><code>entity_removed</code></td></tr>
+<tr><td>is not in a full list, or is not in a part and one of its ids</td><td><code>entity_removed</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -1458,7 +1459,7 @@ example, the handler holds the <code>AcmeHome</code>, which outlives each connec
 <code>CommandError::ServiceUnavailable</code> while there is no connection.</p>
 <p><strong>Handles.</strong> <code>put</code> returns the handle of the entity, and it works once the list is given. For an entity the hub has
 already, it is one more handle of that entity: the handles of earlier lists stay valid. Until the list is given, an
-<code>update</code> through the new handle of such an entity is ignored, so report after <code>apply</code> or <code>replace_all</code>. As for every
+<code>update</code> through the new handle of such an entity is ignored, so report after the list is given. As for every
 entity, a handle is of no use after its entity was removed, also when a later list puts an entity with the same id
 again. So take the handles from each list, as the example does with its map.</p>
 <p>An entity with the same id and another entity type is another entity: the old one is removed and the new one added.
@@ -1478,13 +1479,61 @@ if client.is_ready() {
 }
 <span class="boring">}</span></code></pre>
 <p>Use <code>apply</code> also for a device that appears while the driver is connected, and remove a single entity with
-<code>EntityHandle::remove</code>. Only <code>replace_all</code> tells the library that the hub is loaded: call it once the driver has the
-whole list, at each connection, also when the hub has no devices.</p>
+<code>EntityHandle::remove</code>. <code>apply</code> never tells the library that the hub is loaded. <code>replace_all</code> does: call it once the
+driver has the whole list, at each connection, also when the hub has no devices.</p>
+<h3 id="only-what-the-remotes-use"><a class="header" href="#only-what-the-remotes-use">Only what the Remotes use</a></h3>
+<p>Reading the whole hub at each wake can cost a lot: hundreds of entities, while a Remote uses a few. A hub that can be
+asked for single entities can be read for those only. After a connect, the driver reads the entities the Remotes
+subscribed to, see <a href="#the-connected-remotes">The connected Remotes</a>, and gives them to <code>replace(ids)</code> with their ids:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>let ids: Vec&lt;String&gt; = subscribed_ids(&amp;handle.remotes().get());
+let mut list = hub.entity_list();
+for device in client.read(&amp;ids).await? {
+    list.put(entity_of(&amp;device), handler(&amp;client))?;
+}
+// The hub is loaded for these entities. The other entities of the hub stay.
+list.replace(ids).await?;
+<span class="boring">}</span></code></pre>
+<ul>
+<li>An entity of the hub with one of the ids that is not in the list is removed: the hub does not have it anymore.
+The other entities of the hub stay as they are.</li>
+<li>An entity in the list that is not one of the ids is taken as well, as by <code>apply</code>, and logged as a warning.</li>
+<li>The ids can be empty, when no Remote uses an entity. The hub is loaded.</li>
+<li>The hub is loaded until its connection ends, as after <code>replace_all</code>.</li>
+</ul>
+<p>The requests of a Remote that waited for the load:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Request</th><th>After <code>replace(ids)</code></th><th>After <code>replace_all()</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>get_entity_states</code></td><td>answered</td><td>answered</td></tr>
+<tr><td><code>get_available_entities</code></td><td>a <a href="#a-refresh-on-request">refresh</a> for <code>AvailableEntities</code> first, then answered</td><td>answered</td></tr>
+</tbody>
+</table>
+</div>
+<p>So a driver that gives parts sets a refresh function that reads the whole list for <code>AvailableEntities</code> and gives it
+to <code>replace_all</code>. The refresh wait counts from the request, not from the refresh. A Remote that subscribes to more
+entities while the hub is loaded needs nothing more: the refresh for <code>EntityStates</code> runs before the answer, and
+<code>remotes()</code> has the new subscription by then.</p>
+<p><strong>Until the whole list was given once,</strong> the library has a part of the hub only. As long as <code>replace_all</code> was never
+called for the hub since the driver started:</p>
+<ul>
+<li><code>get_available_entities</code> is not answered with the part. If the refresh fails, is missing, or takes longer than the
+refresh wait, the answer is an error with status 503 and <code>ENTITIES_LOADING</code>, see <a href="#error-codes">Error codes</a>.</li>
+<li><code>get_entity_states</code> is answered with what the library has, also when that is no entity.</li>
+<li>A command for an entity the driver does not have is answered with 503 and <code>ENTITIES_LOADING</code>, not 404: the entity
+may be one that was not read yet.</li>
+</ul>
+<p>After the first <code>replace_all</code>, everything is as for a hub that gives the whole list, also over later connections that
+give a part only.</p>
 <h2 id="what-a-remote-sees"><a class="header" href="#what-a-remote-sees">What a Remote sees</a></h2>
 <p>A Remote asks for the entities and for their states on its own: <code>get_entity_states</code> right after it connects and
 right after it wakes up, <code>get_available_entities</code> when the user opens the list of entities or ends a setup. The
 library answers both from what it keeps. For a hub it knows whether that is current.</p>
-<p>A hub is <em>loaded</em> from <code>replace_all</code> until the connection it was read over ends:</p>
+<p>A hub is <em>loaded</em> from <code>replace_all</code>, or from <code>replace</code> for a part, until the connection it was read over ends:</p>
 <ul>
 <li>the driver reports a connection other than <code>Connected</code>: the hub is not loaded anymore;</li>
 <li>a hub with a supervisor stops being wanted: the hub is not loaded anymore, also when a Remote wants it again before
@@ -1559,7 +1608,10 @@ something is not available, all with status 503:</p>
 <ul>
 <li><strong>No entities, and a hub that was never loaded</strong> (<code>get_available_entities</code>, <code>get_entity_states</code>):
 <code>ENTITIES_LOADING</code> while such a hub connects or is read; else <code>DEVICE_UNAUTHORIZED</code> or <code>DEVICE_UNREACHABLE</code> if the
-driver reported the hub so, also while it tries again; else <code>SERVICE_UNAVAILABLE</code>.</li>
+driver reported the hub so, also while it tries again; else <code>SERVICE_UNAVAILABLE</code>. A hub that was given a part only
+counts as never loaded here, except for <code>get_entity_states</code>.</li>
+<li><strong><code>get_available_entities</code> while a hub was given a part only</strong>, see
+<a href="#only-what-the-remotes-use">Only what the Remotes use</a>: the same codes, also when the driver has entities.</li>
 <li><strong>A command or a browse request for an entity the driver does not have, while a hub was never loaded:</strong> the same
 code with 503, in place of 404. Right after the start of the driver, the entity of a pressed button is not “not
 found”, it is not loaded yet.</li>
@@ -1600,7 +1652,7 @@ what it changes is sent as events.</li>
 <li>An error or a panic is logged, and the Remote gets the entities the library has. A <code>RefreshError</code> is a text for the
 log.</li>
 <li>The function is not called for a hub that is not loaded. The driver is connecting or reading the list anyway, and
-the library waits for that.</li>
+the library waits for that. After a part, <code>get_available_entities</code> that waited for the load gets a refresh.</li>
 <li>A refresh is ended when the hub stops being loaded or is removed.</li>
 </ul>
 <p>Most hubs need no refresh function: a hub that pushes every change keeps its entities current.</p>
