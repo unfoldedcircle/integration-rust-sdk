@@ -75,9 +75,11 @@ RUST_LOG=debug,mdns_sd=trace cargo run
 Its level, `debug` here, is the default. Its levels per target, `mdns_sd=trace` here, apply in addition. They stay when
 the level changes while the driver runs.
 
-**The quiet mDNS crate.** The mDNS crate `mdns_sd` floods the output below info. So its records only come through from
-info, also when the level of the driver is debug or trace, and when the level changes. A lower level, such as warn,
-applies to it as to the others. To see more of it, name the crate in `RUST_LOG`:
+**The quiet crates.** The mDNS crate `mdns_sd` floods the output below info. The WebSocket crate `tungstenite` logs
+every message in full at trace, with nothing hidden, and `tokio_tungstenite` adds about ten lines for each message. So
+the records of `mdns_sd`, `tungstenite` and `tokio_tungstenite` only come through from info, also when the level of
+the driver is debug or trace, and when the level changes. A lower level, such as warn, applies to them as to the
+others. To see more of one, name the crate in `RUST_LOG`:
 
 ```shell
 RUST_LOG=info,mdns_sd=debug cargo run
@@ -139,7 +141,8 @@ returns changes the levels while the driver runs:
 **A filter** is written as `RUST_LOG` is: a level and `target=level` entries, such as `info,my_driver=debug`. A level
 is a filter too. Its levels are laid over those the driver has without it, by target:
 
-1. the built-in level of `mdns_sd`: info, or the default level if that is lower;
+1. the built-in levels of `mdns_sd`, `tungstenite` and `tokio_tungstenite`: info, or the default level if that is
+   lower;
 2. `RUST_LOG`;
 3. the filter of the driver: set with `set_filter`, or kept as an override.
 
@@ -255,7 +258,9 @@ never the audio: `voice_begin` and `voice_end` at debug, `voice_data` at trace.
 A string longer than 256 characters, such as an image, is replaced by its length: `<300 characters>`. A message that is
 not JSON is logged as its size: `<12 bytes, not JSON>`.
 
-Outside message tracing the library doesn't log the content of a message, only its name, kind, ids and size.
+Outside message tracing the library doesn't log the content of a message, only its name, kind, ids and size. The
+WebSocket crates don't log it either, unless `RUST_LOG` or a filter names `tungstenite` below info: then every message
+is in the log in full, secrets included.
 
 ## What the library logs
 

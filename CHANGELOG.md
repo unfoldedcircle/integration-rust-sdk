@@ -217,7 +217,9 @@ _Changes in the next release_
   changes. Span and field filters are not supported; a value that cannot be read is ignored with a warning.
 - The log output of `logging::init` lets the records of the mDNS crate `mdns_sd` through only from info, also when
   the driver logs at debug or trace: below info it floods the log. Below a lower level, such as warn, it
-  logs at that level (#185). `RUST_LOG` with a level for `mdns_sd` changes it.
+  logs at that level (#185). `RUST_LOG` with a level for `mdns_sd` changes it. The same applies to the WebSocket
+  crates `tungstenite` and `tokio_tungstenite`: at trace, `tungstenite` logs every message in full, secrets included
+  (#252).
 - The examples `minimal`, `setup` and `switch` log at info by default, as the others do; `UC_LOG_LEVEL=debug` or
   `RUST_LOG` raises the level.
 - The menu of the advanced setup of `DeviceSetupFlow` offers `backup`, the configured devices as JSON text to copy, and

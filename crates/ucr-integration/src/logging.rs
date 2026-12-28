@@ -27,9 +27,10 @@
 //! # }
 //! ```
 //!
-//! The mDNS crate `mdns_sd` logs at most at info, also when the driver logs at debug or trace:
-//! below info it floods the output. Below a lower level, such as warn, it logs at that level.
-//! `RUST_LOG` with a level for `mdns_sd` changes that.
+//! The mDNS crate `mdns_sd` and the WebSocket crates `tungstenite` and `tokio_tungstenite` log
+//! at most at info, also when the driver logs at debug or trace: below info `mdns_sd` floods the
+//! output, and `tungstenite` logs every message in full, secrets included. Below a lower level,
+//! such as warn, they log at that level. `RUST_LOG` with a level for one of them changes that.
 
 use std::fmt;
 use std::io::IsTerminal;
@@ -59,9 +60,15 @@ const FILTER_VARIABLE: &str = "RUST_LOG";
 const LEVEL_FILE: &str = "log_level.json";
 /// Set by systemd for a service whose output goes to the journal.
 const JOURNAL_VARIABLE: &str = "JOURNAL_STREAM";
-/// Targets that flood the output below a level, with that level as their most detailed one,
-/// unless a filter names them: below a lower default level they log at the default level.
-const QUIET_TARGETS: [(&str, Level); 1] = [("mdns_sd", Level::Info)];
+/// Targets that flood the output below a level, or log secrets, with that level as their most
+/// detailed one, unless a filter names them: below a lower default level they log at the
+/// default level. `tungstenite` logs each message in full at trace, without the redaction of
+/// the message tracing.
+const QUIET_TARGETS: [(&str, Level); 3] = [
+    ("mdns_sd", Level::Info),
+    ("tungstenite", Level::Info),
+    ("tokio_tungstenite", Level::Info),
+];
 
 /// How much is logged: the level and everything more severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -412,7 +419,8 @@ impl LogHandle {
 
     /// Sets the levels of the filter from now on, until the driver ends, in place of a filter
     /// set before, or of the override. The levels are computed again from the layers: the
-    /// built-in level of `mdns_sd`, then `RUST_LOG`, then this filter. Its default level, if it
+    /// built-in levels of `mdns_sd`, `tungstenite` and `tokio_tungstenite`, then `RUST_LOG`, then
+    /// this filter. Its default level, if it
     /// has one, replaces the default level, and each target it names gets its level. Every
     /// other target has the level it has without a filter of the driver: nothing of a filter
     /// set before stays. A kept override applies again at the next start.
@@ -657,9 +665,10 @@ impl LogHandle {
 ///
 /// `RUST_LOG` takes precedence: its level, such as `debug` in `RUST_LOG=debug,mdns_sd=trace`, is
 /// the default, and its levels per target, such as `mdns_sd=trace`, apply in addition, also when
-/// the level changes. Without a level for it in `RUST_LOG`, `mdns_sd` logs at most at info,
-/// whatever the level of the driver: below it floods the output. Below a lower level, such as
-/// warn, it logs at that level. It is read in the form of [`Targets`]: a level, and `target=level`
+/// the level changes. Without a level for them in `RUST_LOG`, `mdns_sd`, `tungstenite` and
+/// `tokio_tungstenite` log at most at info, whatever the level of the driver: below it `mdns_sd`
+/// floods the output, and `tungstenite` logs every message in full, secrets included. Below a
+/// lower level, such as warn, they log at that level. It is read in the form of [`Targets`]: a level, and `target=level`
 /// entries, separated by commas; the span and field filters of `EnvFilter` are not supported.
 /// Empty entries are left out, and an empty `RUST_LOG` counts as not set. A value that cannot be
 /// read, such as an unknown level, is ignored with a warning.
@@ -1326,6 +1335,35 @@ mod tests {
         }
         let targets = parse_filter("info,,noisy=warn").unwrap().unwrap();
         assert_eq!(targets.iter().count(), 1);
+    }
+
+    #[test]
+    fn the_websocket_crates_log_at_most_info_unless_rust_log_names_them() {
+        let output = Output::default();
+        let (output_of, log) =
+            subscriber(Level::Trace, Targets::new(), true, false, output.clone());
+        tracing::subscriber::with_default(output_of, || {
+            trace!(target: "tungstenite::protocol", "hidden");
+            debug!(target: "tokio_tungstenite::compat", "hidden");
+            info!(target: "tungstenite::protocol", "shown");
+            info!(target: "tokio_tungstenite", "shown");
+            trace!("shown");
+            // Also after the level changed.
+            log.set_level(Level::Debug);
+            debug!(target: "tungstenite", "hidden");
+        });
+        let lines = output.lines();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+
+        // RUST_LOG names one of them.
+        let output = Output::default();
+        let targets: Targets = "info,tungstenite=trace".parse().unwrap();
+        let (output_of, _log) = subscriber(Level::Info, targets, true, false, output.clone());
+        tracing::subscriber::with_default(output_of, || {
+            trace!(target: "tungstenite::protocol", "shown");
+            debug!(target: "tokio_tungstenite::compat", "hidden");
+        });
+        assert_eq!(output.lines().len(), 1);
     }
 
     #[test]
