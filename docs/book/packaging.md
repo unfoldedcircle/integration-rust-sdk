@@ -166,11 +166,12 @@ These are set in code only:
 |---|---|---|
 | `command_timeout` | 10 seconds | how long a command may take, the wait behind other commands of its device included |
 | `connect_wait` | 1.5 seconds | how long a command waits for its device to connect, see [Devices](devices.md#connection-states); zero for not at all; `DeviceHandle::set_connect_wait` sets it per device |
+| `hold_timeout` | 500 ms | how long a held button stays held without a request of the Remote, see [Entities](entities.md#press-and-hold); a short one can end a hold too early when a request is delayed |
 | `heartbeat` | 20 s interval, 40 s timeout | the ping to a Remote, and when a silent connection is closed |
 | `max_message_size` | 256 KiB | the largest message a Remote may send |
 | `max_connections` | 10 | how many connections may be open at once |
 
-`bind` fails with `Error::InvalidSetting` for a zero command timeout, a zero heartbeat interval, a heartbeat timeout
+`bind` fails with `Error::InvalidSetting` for a zero command or hold timeout, a zero heartbeat interval, a heartbeat timeout
 shorter than the interval, or zero for the message size or the connections.
 
 Port 0 in `listen` lets the operating system choose a free port. `Integration::local_addr` returns the port it chose:

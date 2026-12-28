@@ -56,7 +56,8 @@ use crate::Text;
 ///   `Hold { command: CursorUp }`, and the library answers the others itself.
 /// - Commands without parameters and simple commands can be held, not `On`, `Off` and `Toggle`.
 /// - The hold ends as on the [`Remote`](super::Remote#press-and-hold): when the user releases the
-///   button, after 300 ms without a request, when the Remote is gone or in standby, when another
+///   button, after the [hold timeout](crate::IntegrationBuilder::hold_timeout) without a
+///   request, when the Remote is gone or in standby, when another
 ///   command arrives for an entity of the same device, when the entity is removed, and when the
 ///   driver stops. Every `Hold` the handler was called with is followed by exactly one `Release`
 ///   before any other command of the device.

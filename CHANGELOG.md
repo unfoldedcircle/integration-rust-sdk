@@ -114,10 +114,10 @@ _Changes in the next release_
   `RemoteCommand` or `MediaPlayerCommand`, and a `stop_send` while nothing is held on a remote entity as
   `RemoteCommand::Stop`. A media player holds commands without parameters and simple commands, typed, such as
   `Hold { command: CursorUp }`. The library answers the repeated requests of a held button, and ends a hold when the
-  button is released, after 300 ms without a request, when the Remote is gone or in standby, when another command of
-  the device arrives, when the entity is removed, and when the driver stops. The order of the commands of a device is
-  kept: a hold owns its device until its release. The example `long_command` sends a held command until its release
-  (#170, #215).
+  button is released, after the hold timeout without a request (500 ms by default, `IntegrationBuilder::hold_timeout`
+  changes it), when the Remote is gone or in standby, when another command of the device arrives, when the entity is
+  removed, and when the driver stops. The order of the commands of a device is kept: a hold owns its device until its
+  release. The example `long_command` sends a held command until its release (#170, #215, #255).
 - Artwork with the features `artwork` and `artwork-download`: `IntegrationHandle::artwork()` returns the
   `ArtworkStore`, which loads an image from bytes or a URL, scales it to the size the Remote shows, keeps it in a cache
   with a size limit and serves it on the port of the driver. `MediaPlayerUpdate::artwork` and `MediaItem::artwork`

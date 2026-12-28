@@ -3,10 +3,11 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::Driver;
 use serde_json::{Value, json};
+use ucr_integration::IntegrationBuilder;
 use ucr_integration::entity::{
     CommandError, CommandHandler, EntityHandle, MediaPlayer, MediaPlayerCommand,
     MediaPlayerFeature, Remote, RemoteCommand,
@@ -76,7 +77,14 @@ impl CommandHandler<MediaPlayer> for Tv {
 }
 
 async fn start() -> (Driver, Tv, TestRemote) {
-    let driver = Driver::start().await;
+    start_with(|builder| builder).await
+}
+
+/// Starts the driver with further settings.
+async fn start_with(
+    configure: impl FnOnce(IntegrationBuilder) -> IntegrationBuilder,
+) -> (Driver, Tv, TestRemote) {
+    let driver = Driver::start_with(configure).await;
     let tv = Tv::default();
     let entity = Remote::entity("remote.tv", "TV")
         .with_simple_commands(["VOLUME_UP", "MUTE"])
@@ -209,10 +217,42 @@ async fn a_held_button_of_a_media_player_is_a_hold_and_a_release() {
 #[tokio::test]
 async fn a_lost_release_ends_the_hold_after_the_keep_alive_limit() {
     let (_driver, tv, mut remote) = start().await;
+    let sent = Instant::now();
     ok(&mut remote, send("VOLUME_UP", true)).await;
     assert_eq!(
         tv.commands(2).await,
         ["hold VOLUME_UP", "release VOLUME_UP KeepAliveTimeout"]
+    );
+    // The default hold timeout.
+    assert!(sent.elapsed() >= Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn the_hold_timeout_can_be_set() {
+    let timeout = Duration::from_secs(1);
+    let (_driver, tv, mut remote) = start_with(|builder| builder.hold_timeout(timeout)).await;
+    let sent = Instant::now();
+    ok(&mut remote, send("VOLUME_UP", true)).await;
+    assert_eq!(
+        tv.commands(2).await,
+        ["hold VOLUME_UP", "release VOLUME_UP KeepAliveTimeout"]
+    );
+    assert!(sent.elapsed() >= timeout);
+}
+
+#[tokio::test]
+async fn requests_within_the_hold_timeout_keep_one_hold() {
+    let timeout = Duration::from_millis(1500);
+    let (_driver, tv, mut remote) = start_with(|builder| builder.hold_timeout(timeout)).await;
+    // Requests at different intervals below the timeout, some longer than the default.
+    for pause in [100, 500, 1000, 700] {
+        ok(&mut remote, send("VOLUME_UP", true)).await;
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+    }
+    ok(&mut remote, stop_send(Some("VOLUME_UP"))).await;
+    assert_eq!(
+        tv.commands(2).await,
+        ["hold VOLUME_UP", "release VOLUME_UP Released"]
     );
 }
 
