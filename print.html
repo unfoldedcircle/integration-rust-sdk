@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-71fc6225.js";
+            window.path_to_searchindex_js = "searchindex-b0fb9616.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -602,10 +602,14 @@ arrives.</p>
 <p>A media player holds commands without parameters, such as <code>CursorUp</code>, <code>VolumeUp</code> or <code>ChannelDown</code>, and simple
 commands, as <code>Simple("ZOOM")</code>. <code>On</code>, <code>Off</code>, <code>Toggle</code> and commands with parameters, such as <code>Volume(20)</code>, are never
 held.</p>
-<p>A hold also ends, with its reason, when no request of the button came for 300 ms (<code>KeepAliveTimeout</code>), when the Remote
-disconnects or goes to standby (<code>RemoteGone</code>), when another command arrives for an entity of the same device
+<p>A hold also ends, with its reason, when no request of the button came for the hold timeout (<code>KeepAliveTimeout</code>), when
+the Remote disconnects or goes to standby (<code>RemoteGone</code>), when another command arrives for an entity of the same device
 (<code>Replaced</code>), when the entity is removed (<code>Removed</code>), and when the driver stops (<code>Shutdown</code>; the driver waits up to a
 second for it).</p>
+<p>The hold timeout is 500 ms; <code>IntegrationBuilder::hold_timeout</code> changes it, and it must be more than 0. It only ends a
+hold whose release got lost: a released button ends its hold at once. How often the Remote repeats the request of a
+held button is not part of the Integration API and can change. A short timeout can end a hold too early when a request
+is delayed, for example on a weak WiFi connection; the next request then starts a new hold.</p>
 <p>The library keeps the order of the commands of a device: a hold owns the task of its device until its release, so
 nothing runs between a <code>Hold</code> and its <code>Release</code>.</p>
 <ul>
@@ -4549,13 +4553,14 @@ UI of the Remote has its own and aborts the setup.</p>
 <tbody>
 <tr><td><code>command_timeout</code></td><td>10 seconds</td><td>how long a command may take, the wait behind other commands of its device included</td></tr>
 <tr><td><code>connect_wait</code></td><td>1.5 seconds</td><td>how long a command waits for its device to connect, see <a href="#connection-states">Devices</a>; zero for not at all; <code>DeviceHandle::set_connect_wait</code> sets it per device</td></tr>
+<tr><td><code>hold_timeout</code></td><td>500 ms</td><td>how long a held button stays held without a request of the Remote, see <a href="#press-and-hold">Entities</a>; a short one can end a hold too early when a request is delayed</td></tr>
 <tr><td><code>heartbeat</code></td><td>20 s interval, 40 s timeout</td><td>the ping to a Remote, and when a silent connection is closed</td></tr>
 <tr><td><code>max_message_size</code></td><td>256 KiB</td><td>the largest message a Remote may send</td></tr>
 <tr><td><code>max_connections</code></td><td>10</td><td>how many connections may be open at once</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>bind</code> fails with <code>Error::InvalidSetting</code> for a zero command timeout, a zero heartbeat interval, a heartbeat timeout
+<p><code>bind</code> fails with <code>Error::InvalidSetting</code> for a zero command or hold timeout, a zero heartbeat interval, a heartbeat timeout
 shorter than the interval, or zero for the message size or the connections.</p>
 <p>Port 0 in <code>listen</code> lets the operating system choose a free port. <code>Integration::local_addr</code> returns the port it chose:</p>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
