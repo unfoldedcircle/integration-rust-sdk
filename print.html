@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b0fb9616.js";
+            window.path_to_searchindex_js = "searchindex-8fb0a17d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-b16f0682.js"></script>
@@ -4176,9 +4176,11 @@ warning.</p>
 </code></pre>
 <p>Its level, <code>debug</code> here, is the default. Its levels per target, <code>mdns_sd=trace</code> here, apply in addition. They stay when
 the level changes while the driver runs.</p>
-<p><strong>The quiet mDNS crate.</strong> The mDNS crate <code>mdns_sd</code> floods the output below info. So its records only come through from
-info, also when the level of the driver is debug or trace, and when the level changes. A lower level, such as warn,
-applies to it as to the others. To see more of it, name the crate in <code>RUST_LOG</code>:</p>
+<p><strong>The quiet crates.</strong> The mDNS crate <code>mdns_sd</code> floods the output below info. The WebSocket crate <code>tungstenite</code> logs
+every message in full at trace, with nothing hidden, and <code>tokio_tungstenite</code> adds about ten lines for each message. So
+the records of <code>mdns_sd</code>, <code>tungstenite</code> and <code>tokio_tungstenite</code> only come through from info, also when the level of
+the driver is debug or trace, and when the level changes. A lower level, such as warn, applies to them as to the
+others. To see more of one, name the crate in <code>RUST_LOG</code>:</p>
 <pre><code class="language-shell">RUST_LOG=info,mdns_sd=debug cargo run
 </code></pre>
 <h2 id="logs-on-the-remote"><a class="header" href="#logs-on-the-remote">Logs on the Remote</a></h2>
@@ -4248,7 +4250,8 @@ returns changes the levels while the driver runs:</p>
 <p><strong>A filter</strong> is written as <code>RUST_LOG</code> is: a level and <code>target=level</code> entries, such as <code>info,my_driver=debug</code>. A level
 is a filter too. Its levels are laid over those the driver has without it, by target:</p>
 <ol>
-<li>the built-in level of <code>mdns_sd</code>: info, or the default level if that is lower;</li>
+<li>the built-in levels of <code>mdns_sd</code>, <code>tungstenite</code> and <code>tokio_tungstenite</code>: info, or the default level if that is
+lower;</li>
 <li><code>RUST_LOG</code>;</li>
 <li>the filter of the driver: set with <code>set_filter</code>, or kept as an override.</li>
 </ol>
@@ -4362,7 +4365,9 @@ never the audio: <code>voice_begin</code> and <code>voice_end</code> at debug, <
 </div>
 <p>A string longer than 256 characters, such as an image, is replaced by its length: <code>&lt;300 characters&gt;</code>. A message that is
 not JSON is logged as its size: <code>&lt;12 bytes, not JSON&gt;</code>.</p>
-<p>Outside message tracing the library doesn’t log the content of a message, only its name, kind, ids and size.</p>
+<p>Outside message tracing the library doesn’t log the content of a message, only its name, kind, ids and size. The
+WebSocket crates don’t log it either, unless <code>RUST_LOG</code> or a filter names <code>tungstenite</code> below info: then every message
+is in the log in full, secrets included.</p>
 <h2 id="what-the-library-logs"><a class="header" href="#what-the-library-logs">What the library logs</a></h2>
 <p>The rustdoc documents only a few records by level:</p>
 <div class="table-wrapper">
