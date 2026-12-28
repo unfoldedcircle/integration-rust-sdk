@@ -370,6 +370,7 @@ pub(crate) async fn run(
     command_timeout: Duration,
     connect_wait: Duration,
     refresh_wait: Duration,
+    hold_timeout: Duration,
     remotes: watch::Sender<Arc<[RemoteInfo]>>,
     #[cfg(feature = "artwork")] artwork: crate::artwork::ArtworkStore,
     shutdown: CancellationToken,
@@ -799,7 +800,7 @@ pub(crate) async fn run(
                 Effect::StartHoldTimer { lane, generation } => {
                     let sender = sender.clone();
                     tokio::spawn(async move {
-                        tokio::time::sleep(core::HOLD_KEEP_ALIVE).await;
+                        tokio::time::sleep(hold_timeout).await;
                         if let Some(sender) = sender.upgrade() {
                             let timeout = Command::Input(Input::HoldTimeout { lane, generation });
                             // An error means the engine has stopped.

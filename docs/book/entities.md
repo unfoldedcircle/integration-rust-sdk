@@ -287,10 +287,15 @@ A media player holds commands without parameters, such as `CursorUp`, `VolumeUp`
 commands, as `Simple("ZOOM")`. `On`, `Off`, `Toggle` and commands with parameters, such as `Volume(20)`, are never
 held.
 
-A hold also ends, with its reason, when no request of the button came for 300 ms (`KeepAliveTimeout`), when the Remote
-disconnects or goes to standby (`RemoteGone`), when another command arrives for an entity of the same device
+A hold also ends, with its reason, when no request of the button came for the hold timeout (`KeepAliveTimeout`), when
+the Remote disconnects or goes to standby (`RemoteGone`), when another command arrives for an entity of the same device
 (`Replaced`), when the entity is removed (`Removed`), and when the driver stops (`Shutdown`; the driver waits up to a
 second for it).
+
+The hold timeout is 500 ms; `IntegrationBuilder::hold_timeout` changes it, and it must be more than 0. It only ends a
+hold whose release got lost: a released button ends its hold at once. How often the Remote repeats the request of a
+held button is not part of the Integration API and can change. A short timeout can end a hold too early when a request
+is delayed, for example on a weak WiFi connection; the next request then starts a new hold.
 
 The library keeps the order of the commands of a device: a hold owns the task of its device until its release, so
 nothing runs between a `Hold` and its `Release`.

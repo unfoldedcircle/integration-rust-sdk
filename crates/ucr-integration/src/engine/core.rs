@@ -56,9 +56,6 @@ impl Instance {
 
 /// WebSocket close code "policy violation".
 pub(crate) const CLOSE_POLICY: u16 = 1008;
-/// How long a held button stays held without a request of the Remote: the keep-alive limit of
-/// press-and-hold.
-pub(crate) const HOLD_KEEP_ALIVE: Duration = Duration::from_millis(300);
 /// This many malformed messages in a row end a connection.
 const MAX_MALFORMED: u8 = 10;
 // The message name of the authentication request; not part of the `uc_api` name enums.
@@ -174,7 +171,8 @@ pub(crate) enum Effect {
     StartAuthTimer { conn: ConnId },
     /// Hand a command to the handler of an entity, and report [`Input::CommandFinished`].
     Dispatch(Dispatch),
-    /// Report [`Input::HoldTimeout`] for the lane after the keep-alive limit.
+    /// Report [`Input::HoldTimeout`] for the lane after the keep-alive limit, the hold timeout
+    /// of the builder.
     StartHoldTimer { lane: String, generation: u64 },
     /// End the hold `hold`: its release goes to the handler, after the `Hold` if that ran.
     EndHold { hold: u64, reason: ReleaseReason },

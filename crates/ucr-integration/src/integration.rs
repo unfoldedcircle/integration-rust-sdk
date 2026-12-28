@@ -106,6 +106,7 @@ impl Integration {
             command_timeout: Duration::from_secs(10),
             connect_wait: Duration::from_millis(1500),
             refresh_wait: Duration::from_secs(5),
+            hold_timeout: Duration::from_millis(500),
             #[cfg(feature = "artwork")]
             artwork: crate::artwork::ArtworkConfig::default(),
             config: Config {
@@ -301,6 +302,7 @@ pub struct IntegrationBuilder {
     command_timeout: Duration,
     connect_wait: Duration,
     refresh_wait: Duration,
+    hold_timeout: Duration,
     #[cfg(feature = "artwork")]
     artwork: crate::artwork::ArtworkConfig,
     config: Config,
@@ -534,6 +536,22 @@ impl IntegrationBuilder {
         self
     }
 
+    /// Sets how long a held button stays held without a request of the Remote. A Remote
+    /// repeats the request of a held button while the user holds it; when no request came for
+    /// this time, the hold ends with [`ReleaseReason::KeepAliveTimeout`](crate::entity::ReleaseReason::KeepAliveTimeout).
+    /// This applies to the remote entities and media players with
+    /// [press-and-hold](crate::entity::Remote#press-and-hold). A released button ends its hold
+    /// at once: the timeout only ends a hold whose release got lost.
+    ///
+    /// The default is 500 ms. It must be more than 0. How often a Remote repeats the request
+    /// is not part of the Integration API and can change: a short timeout can end a hold too
+    /// early if a request is delayed, and the next request then starts a new hold.
+    #[must_use]
+    pub fn hold_timeout(mut self, timeout: Duration) -> Self {
+        self.hold_timeout = timeout;
+        self
+    }
+
     /// Sets how artwork is cached and how Remotes get it. Without it the defaults of
     /// [`ArtworkConfig`](crate::artwork::ArtworkConfig) apply. Needs the feature `artwork`.
     ///
@@ -629,6 +647,9 @@ impl IntegrationBuilder {
         }
         if self.command_timeout.is_zero() {
             return invalid("the command timeout must be more than 0");
+        }
+        if self.hold_timeout.is_zero() {
+            return invalid("the hold timeout must be more than 0");
         }
         Ok(())
     }
@@ -729,6 +750,7 @@ impl IntegrationBuilder {
             self.command_timeout,
             self.connect_wait,
             self.refresh_wait,
+            self.hold_timeout,
             remotes,
             #[cfg(feature = "artwork")]
             artwork.clone(),
@@ -1247,6 +1269,7 @@ mod tests {
         assert!(check(builder().max_message_size(0)).contains("message size"));
         assert!(check(builder().max_connections(0)).contains("connections"));
         assert!(check(builder().command_timeout(Duration::ZERO)).contains("command timeout"));
+        assert!(check(builder().hold_timeout(Duration::ZERO)).contains("hold timeout"));
         assert!(builder().heartbeat(second, second).check_settings().is_ok());
         assert!(builder().check_settings().is_ok());
     }

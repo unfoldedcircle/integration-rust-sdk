@@ -37,7 +37,8 @@ use crate::Text;
 ///   at the release of a button that was not held. Older Remote firmware sends a tap at the
 ///   press of a physical button, before the hold.
 /// - The hold ends when the user releases the button (`stop_send`), when no request followed
-///   for 300 ms, when the Remote is gone or in standby, when another command arrives for an
+///   for the [hold timeout](crate::IntegrationBuilder::hold_timeout), 500 ms by default, when
+///   the Remote is gone or in standby, when another command arrives for an
 ///   entity of the same device, when the entity is removed, and when the driver stops. The
 ///   handler then gets the [`Release`](RemoteCommand::Release) with the
 ///   [reason](ReleaseReason).
@@ -165,8 +166,9 @@ pub enum RemoteFeature {
 pub enum ReleaseReason {
     /// The user released the button (`stop_send`).
     Released,
-    /// No request of the held button came for the keep-alive limit, 300 ms: the release got
-    /// lost, or the Remote stopped sending.
+    /// No request of the held button came for the
+    /// [hold timeout](crate::IntegrationBuilder::hold_timeout), 500 ms by default: the release
+    /// got lost, or the Remote stopped sending.
     KeepAliveTimeout,
     /// The Remote that holds the button disconnected, asked to disconnect, or went to standby.
     RemoteGone,
